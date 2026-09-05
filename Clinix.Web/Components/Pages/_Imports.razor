@@ -1,0 +1,6 @@
+@using Microsoft.AspNetCore.Authorization
+
+@* Fail closed. Every routable page under Pages/ requires an authenticated user
+   unless it explicitly opts out with [AllowAnonymous]. Previously a page that
+   simply forgot an [Authorize] attribute was reachable by anyone. *@
+@attribute [Authorize]

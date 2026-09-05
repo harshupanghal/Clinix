@@ -1,13 +1,20 @@
-﻿using Clinix.Infrastructure.Events;
+using Clinix.Infrastructure.Events;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Clinix.Infrastructure.Persistence;
 
+/// <summary>
+/// Drains domain events off tracked entities into the outbox table just before
+/// SaveChanges writes, so the outbox row is part of the same transaction as the
+/// business change that produced it.
+/// </summary>
 public sealed class DomainEventSaveChangesInterceptor : SaveChangesInterceptor
     {
-    [ThreadStatic]
-    private static bool _isProcessingEvents;
+    // AsyncLocal, not ThreadStatic: an async SaveChanges can resume on a
+    // different thread-pool thread, which would leak or lose a ThreadStatic
+    // guard and let the dispatcher re-enter.
+    private static readonly AsyncLocal<bool> IsProcessingEvents = new();
 
     public override InterceptionResult<int> SavingChanges(
         DbContextEventData eventData,
@@ -26,21 +33,19 @@ public sealed class DomainEventSaveChangesInterceptor : SaveChangesInterceptor
         return await base.SavingChangesAsync(eventData, result, ct);
         }
 
-    private void DispatchEventsIfNeeded(DbContext? context)
+    private static void DispatchEventsIfNeeded(DbContext? context)
         {
-        if (_isProcessingEvents) return;
+        if (IsProcessingEvents.Value) return;
         if (context is not ClinixDbContext clinixContext) return;
 
         try
             {
-            _isProcessingEvents = true;
-
-            var dispatcher = new DomainEventDispatcher(clinixContext);
-            dispatcher.DispatchEvents();
+            IsProcessingEvents.Value = true;
+            new DomainEventDispatcher(clinixContext).DispatchEvents();
             }
         finally
             {
-            _isProcessingEvents = false;
+            IsProcessingEvents.Value = false;
             }
         }
     }

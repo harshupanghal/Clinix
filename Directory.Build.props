@@ -1,0 +1,42 @@
+<Project>
+
+  <!--
+    Solution-wide build settings.
+
+    The tree currently builds with ZERO warnings. To keep it that way,
+    warnings are promoted to errors in Release (which is what CI builds),
+    while local Debug builds stay warning-only so work-in-progress code
+    still compiles.
+  -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!--
+    This machine (and many CI images) may not have the .NET 9 runtime installed.
+    Roll-forward lets net9.0 output run on a newer installed runtime instead of
+    failing to launch. Remove this once the target framework and the installed
+    runtime line up.
+  -->
+  <PropertyGroup>
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- Fail on known-vulnerable or deprecated NuGet packages, including transitives. -->
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>moderate</NuGetAuditLevel>
+  </PropertyGroup>
+
+</Project>

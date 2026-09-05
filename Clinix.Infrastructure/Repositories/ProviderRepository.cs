@@ -1,7 +1,6 @@
-﻿using Clinix.Domain.Entities;
+using Clinix.Domain.Entities;
 using Clinix.Domain.Interfaces;
 using Clinix.Infrastructure.Persistence;
-using HandlebarsDotNet;
 using Microsoft.EntityFrameworkCore;
 
 namespace Clinix.Infrastructure.Repositories;
@@ -14,62 +13,71 @@ public sealed class ProviderRepository : IProviderRepository
     public Task<Provider?> GetByIdAsync(long id, CancellationToken ct = default) =>
         _db.Providers.FirstOrDefaultAsync(p => p.Id == id, ct);
 
+    /// <summary>
+    /// Keyword search over provider name, specialty and symptom tags.
+    /// Filtering runs in SQL rather than pulling the whole provider table into
+    /// memory, so it stays usable as the directory grows.
+    /// </summary>
     public async Task<List<Provider>> SearchAsync(string[] keywords, CancellationToken ct = default)
         {
-        Console.WriteLine($"[ProviderRepo] SearchAsync called with {keywords?.Length ?? 0} keywords");
+        var terms = (keywords ?? Array.Empty<string>())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim().ToLowerInvariant())
+            .Distinct()
+            .ToList();
 
-        if (keywords == null || keywords.Length == 0)
+        var query = _db.Providers.AsNoTracking();
+
+        if (terms.Count > 0)
             {
-            Console.WriteLine($"[ProviderRepo] No keywords - returning all providers");
-            var all = await _db.Providers.AsNoTracking().OrderBy(p => p.Name).ToListAsync(ct);
-            Console.WriteLine($"[ProviderRepo] Returning {all.Count} providers");
-            return all;
-            }
-
-        Console.WriteLine($"[ProviderRepo] Keywords: {string.Join(", ", keywords)}");
-
-        var allProviders = await _db.Providers.AsNoTracking().ToListAsync(ct);
-        Console.WriteLine($"[ProviderRepo] Total providers in DB: {allProviders.Count}");
-
-        if (allProviders.Count == 0)
-            {
-            Console.WriteLine($"[ProviderRepo] WARNING: No providers in database!");
-            return new List<Provider>();
-            }
-
-        //foreach (var p in allProviders)
-        //    {
-        //    Console.WriteLine($"[ProviderRepo] Provider: {p.Name} | Specialty: {p.Specialty} | Tags: {p.Tags ?? "NULL"}");
-        //    }
-
-        var results = allProviders.Where(p =>
-        {
-            var searchText = $"{p.Name} {p.Specialty} {p.Tags}".ToLowerInvariant();
-            var match = keywords.Any(k => searchText.Contains(k.ToLowerInvariant()));
-
-            if (match)
+            // Built as an OR chain so EF translates it to a single SQL statement.
+            var predicate = terms.Aggregate(
+                (System.Linq.Expressions.Expression<Func<Provider, bool>>)(p => false),
+                (acc, term) =>
                 {
-                Console.WriteLine($"[ProviderRepo] MATCH: {p.Name} matched keyword");
-                }
+                    System.Linq.Expressions.Expression<Func<Provider, bool>> match = p =>
+                        EF.Functions.Like(p.Name, $"%{term}%")
+                        || EF.Functions.Like(p.Specialty, $"%{term}%")
+                        || (p.Tags != null && EF.Functions.Like(p.Tags, $"%{term}%"));
 
-            return match;
-        })
-        .OrderBy(p => p.Name)
-        .ToList();
+                    return Or(acc, match);
+                });
 
-        Console.WriteLine($"[ProviderRepo] Returning {results.Count} matching providers");
-        return results;
+            query = query.Where(predicate);
+            }
+
+        return await query.OrderBy(p => p.Name).ToListAsync(ct);
         }
 
-    public async Task UpdateAsync(Provider provider, CancellationToken ct = default)
+    private static System.Linq.Expressions.Expression<Func<Provider, bool>> Or(
+        System.Linq.Expressions.Expression<Func<Provider, bool>> left,
+        System.Linq.Expressions.Expression<Func<Provider, bool>> right)
         {
-        _db.Providers.Update(provider);
-        await _db.SaveChangesAsync(ct);
+        var parameter = System.Linq.Expressions.Expression.Parameter(typeof(Provider), "p");
+        var body = System.Linq.Expressions.Expression.OrElse(
+            new ReplaceParameter(parameter).Visit(left.Body)!,
+            new ReplaceParameter(parameter).Visit(right.Body)!);
+
+        return System.Linq.Expressions.Expression.Lambda<Func<Provider, bool>>(body, parameter);
         }
+
+    private sealed class ReplaceParameter : System.Linq.Expressions.ExpressionVisitor
+        {
+        private readonly System.Linq.Expressions.ParameterExpression _parameter;
+        public ReplaceParameter(System.Linq.Expressions.ParameterExpression parameter) => _parameter = parameter;
+
+        protected override System.Linq.Expressions.Expression VisitParameter(
+            System.Linq.Expressions.ParameterExpression node) => _parameter;
+        }
+
+    public Task UpdateAsync(Provider provider, CancellationToken ct = default)
+        {
+        if (_db.Entry(provider).State == EntityState.Detached)
+            _db.Providers.Update(provider);
+
+        return Task.CompletedTask;
+        }
+
     public async Task AddAsync(Provider provider, CancellationToken ct = default)
-        {
-        await _db.Providers.AddAsync(provider, ct);
-        await _db.SaveChangesAsync(ct);
-        }
-
+        => await _db.Providers.AddAsync(provider, ct);
     }

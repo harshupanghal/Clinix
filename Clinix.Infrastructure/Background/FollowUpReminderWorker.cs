@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Clinix.Application.Options;
 using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using static Clinix.Infrastructure.Notifications.NotificationTemplates;
 
 namespace Clinix.Infrastructure.Background;
@@ -66,6 +67,7 @@ public sealed class FollowUpReminderWorker : BackgroundService
                 var appointments = scope.ServiceProvider.GetRequiredService<IAppointmentRepository>();
                 var contacts = scope.ServiceProvider.GetRequiredService<DbContactProvider>();
                 var sender = scope.ServiceProvider.GetRequiredService<INotificationSender>();
+                var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
 
                 var dueUntil = DateTimeOffset.UtcNow.AddMinutes(_opts.LookAheadMinutes);
                 var pending = await followUps.GetPendingDueAsync(dueUntil, stoppingToken);
@@ -123,6 +125,7 @@ public sealed class FollowUpReminderWorker : BackgroundService
 
                         fu.MarkRemindedNow();
                         await followUps.UpdateAsync(fu, stoppingToken);
+                        await uow.CommitAsync(stoppingToken);
                         _remindersSent++;
 
                         _logger.LogInformation(

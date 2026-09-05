@@ -344,7 +344,7 @@
             stats = await AdminScheduleService.GetDashboardStatsAsync(
                 DateOnly.FromDateTime(DateTime.Today));
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             stats = new(0, 0, 0, 0, 0, 0);
         }

@@ -18,6 +18,9 @@ public sealed class FollowUp : Entity
     // ✅ NEW: Track if initial notification was sent
     public bool InitialNotificationSent { get; private set; } = false;
 
+    /// <summary>Optimistic concurrency token; EF throws DbUpdateConcurrencyException on a lost update.</summary>
+    public byte[] RowVersion { get; private set; } = Array.Empty<byte>();
+
     private FollowUp() { }
 
     private FollowUp(long appointmentId, DateTimeOffset dueBy, string? reason)

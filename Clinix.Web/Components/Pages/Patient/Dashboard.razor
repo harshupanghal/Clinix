@@ -51,7 +51,7 @@
                         <div class="profile-header">
                             <div class="avatar-container">
                                 <div class="avatar-circle">
-                                    @dashboard.FullName?.Split(' ').Select(s => s.FirstOrDefault()).Take(2).Aggregate("", (a,b) => a + (b==null?"":b.ToString()))
+                                    @string.Concat((dashboard.FullName ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(s => s[0]))
                                 </div>
                             </div>
                             <div class="profile-info">
@@ -602,7 +602,7 @@
             dashboard = await DashboardUiService.GetDashboardAsync(userId, cts.Token);
         }
         catch (OperationCanceledException) { /* ignore */ }
-        catch (Exception ex)
+        catch (Exception)
         {
             ToastService.ShowError("Failed to load dashboard. Please try again later.");
         }

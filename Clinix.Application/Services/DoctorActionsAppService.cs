@@ -1,6 +1,7 @@
 ﻿namespace Clinix.Application.Services;
 
 using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Domain.Interfaces;
 using Clinix.Domain.ValueObjects;
 
@@ -8,11 +9,13 @@ public sealed class DoctorActionsAppService : IDoctorActionsAppService
     {
     private readonly IAppointmentRepository _appointments;
     private readonly IProviderRepository _providers;
+    private readonly IUnitOfWork _uow;
 
-    public DoctorActionsAppService(IAppointmentRepository appointments, IProviderRepository providers)
+    public DoctorActionsAppService(IAppointmentRepository appointments, IProviderRepository providers, IUnitOfWork uow)
         {
         _appointments = appointments;
         _providers = providers;
+        _uow = uow;
         }
 
     public async Task<bool> ApproveAsync(long appointmentId, CancellationToken ct = default)
@@ -21,6 +24,7 @@ public sealed class DoctorActionsAppService : IDoctorActionsAppService
         if (a is null) return false;
         a.Approve();
         await _appointments.UpdateAsync(a, ct);
+        await _uow.CommitAsync(ct);
         return true;
         }
 
@@ -30,6 +34,7 @@ public sealed class DoctorActionsAppService : IDoctorActionsAppService
         if (a is null) return false;
         a.Reject(reason);
         await _appointments.UpdateAsync(a, ct);
+        await _uow.CommitAsync(ct);
         return true;
         }
 
@@ -94,6 +99,10 @@ public sealed class DoctorActionsAppService : IDoctorActionsAppService
             lastEnd = proposedEnd;
             await _appointments.UpdateAsync(appt, ct);
             }
+
+        // One commit for the whole cascade: a partially shifted day would
+        // leave the provider with overlapping appointments.
+        await _uow.CommitAsync(ct);
 
         return true;
         }

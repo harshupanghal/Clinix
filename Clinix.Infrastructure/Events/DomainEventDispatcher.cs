@@ -1,54 +1,51 @@
-﻿using Clinix.Domain.Abstractions;
+using System.Text.Json;
+using Clinix.Domain.Abstractions;
 using Clinix.Domain.Entities;
 using Clinix.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using System.Text.Json;
 
 namespace Clinix.Infrastructure.Events;
 
+/// <summary>
+/// Turns domain events raised on tracked entities into OutboxMessage rows.
+/// Deliberately does not call SaveChanges - the caller's SaveChanges persists
+/// the business rows and these outbox rows together.
+/// </summary>
 public sealed class DomainEventDispatcher
     {
     private readonly ClinixDbContext _db;
 
     public DomainEventDispatcher(ClinixDbContext db) => _db = db;
 
-    public static bool IsSeeding { get; set; } = false;
+    /// <summary>Suppresses event capture while demo data is being seeded.</summary>
+    public static bool IsSeeding { get; set; }
 
     public void DispatchEvents()
         {
         if (IsSeeding) return;
 
         var entities = _db.ChangeTracker.Entries<Entity>()
-            .Where(e => e.Entity.DomainEvents.Any())
+            .Where(e => e.Entity.DomainEvents.Count > 0)
             .Select(e => e.Entity)
             .ToList();
 
-        if (!entities.Any()) return;
+        if (entities.Count == 0) return;
 
-        var events = entities.SelectMany(e => e.DomainEvents).ToList();
-
-        foreach (var evt in events)
+        foreach (var entity in entities)
             {
-            // ✅ Serialize with actual ID (now assigned by database)
-            var payload = JsonSerializer.Serialize(evt, evt.GetType());
-
-            var outboxMsg = new OutboxMessage
+            foreach (var evt in entity.DomainEvents)
                 {
-                Type = evt.GetType().Name,
-                PayloadJson = payload,
-                OccurredAtUtc = DateTime.UtcNow,
-                Processed = false,
-                Channel = "Notification"
-                };
+                _db.OutboxMessages.Add(new OutboxMessage
+                    {
+                    Type = evt.GetType().Name,
+                    PayloadJson = JsonSerializer.Serialize(evt, evt.GetType()),
+                    OccurredAtUtc = DateTime.UtcNow,
+                    Processed = false,
+                    Channel = "Notification"
+                    });
+                }
 
-            _db.OutboxMessages.Add(outboxMsg);
-
-            // ✅ Log the event for debugging
-            Console.WriteLine($"📦 Dispatched event: {evt.GetType().Name}");
-            Console.WriteLine($"   Payload: {payload}");
+            entity.ClearDomainEvents();
             }
-
-        entities.ForEach(e => e.ClearDomainEvents());
         }
     }

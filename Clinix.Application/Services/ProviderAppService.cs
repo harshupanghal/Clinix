@@ -2,17 +2,20 @@
 
 using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Domain.Interfaces;
 
 public sealed class ProviderAppService : IProviderAppService
     {
     private readonly IProviderRepository _providers;
     private readonly IAppointmentRepository _appointments;
+    private readonly IUnitOfWork _uow;
 
-    public ProviderAppService(IProviderRepository providers, IAppointmentRepository appointments)
+    public ProviderAppService(IProviderRepository providers, IAppointmentRepository appointments, IUnitOfWork uow)
         {
         _providers = providers;
         _appointments = appointments;
+        _uow = uow;
         }
 
     public async Task<ProviderDto?> GetByIdAsync(long id, CancellationToken ct = default)
@@ -100,6 +103,7 @@ public sealed class ProviderAppService : IProviderAppService
 
         p.UpdateWorkingHours(request.WorkStart, request.WorkEnd);
         await _providers.UpdateAsync(p, ct);
+        await _uow.CommitAsync(ct);
 
         return true;
         }

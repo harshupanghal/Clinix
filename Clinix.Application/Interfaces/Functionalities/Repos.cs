@@ -8,6 +8,12 @@ public interface IAppointmentRepository
     Task<Appointment?> GetByIdAsync(long id, CancellationToken ct = default);
     Task<List<Appointment>> GetByPatientAsync(long patientId, CancellationToken ct = default);
     Task<List<Appointment>> GetByProviderAsync(long providerId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default);
+
+    /// <summary>
+    /// Ids of slot-blocking appointments overlapping [from, to) for a provider, range-locked
+    /// for the life of the caller's transaction. Must be called inside one.
+    /// </summary>
+    Task<List<long>> GetBlockingConflictIdsWithLockAsync(long providerId, DateTimeOffset from, DateTimeOffset to, long? excludeAppointmentId = null, CancellationToken ct = default);
     Task AddAsync(Appointment appointment, CancellationToken ct = default);
     Task UpdateAsync(Appointment appointment, CancellationToken ct = default);
     }

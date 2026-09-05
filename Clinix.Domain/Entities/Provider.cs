@@ -3,8 +3,8 @@
 public class Provider
     {
     public long Id { get; private set; }
-    public string Name { get; private set; }
-    public string Specialty { get; private set; }
+    public string Name { get; private set; } = null!;
+    public string Specialty { get; private set; } = null!;
     public string? Tags { get; private set; }
     public DateTime WorkStartTime { get; private set; }
     public DateTime WorkEndTime { get; private set; }

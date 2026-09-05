@@ -1,5 +1,6 @@
 ﻿@page "/provider/settings/{ProviderId:long}"
 @page "/provider/settings"
+@attribute [Authorize(Roles = "Doctor,Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
 @using Clinix.Application.Interfaces

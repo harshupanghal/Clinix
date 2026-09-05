@@ -1,4 +1,5 @@
 ﻿using Clinix.Application.Dtos;
+using Clinix.Application.Common;
 using Clinix.Application.Dtos.Patient;
 using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces.Functionalities;
@@ -96,22 +97,22 @@ public class RegistrationService : IRegistrationService
 
                 await _uow.CommitAsync(ct);
 
-                _logger.LogInformation("New patient registered. Phone: {Phone}, UserId: {UserId}, PatientId: {PatientId}",
-                    normalizedPhone, user.Id, patient.PatientId);
+                _logger.LogInformation("New patient registered. Phone={Phone} UserId={UserId} PatientId={PatientId}",
+                    Pii.Phone(normalizedPhone), user.Id, patient.PatientId);
 
                 return Result.Success("Registration successful. Please login to continue.");
                 }
             catch (DbUpdateException dbEx)
                 {
                 await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while registering user with phone {Phone}", normalizedPhone);
+                _logger.LogError(dbEx, "DB error while registering user with phone {Phone}", Pii.Phone(normalizedPhone));
                 return Result.Failure("A database error occurred while registering.");
                 }
 
             }
         catch (Exception ex)
             {
-            _logger.LogError(ex, "Unexpected error while registering patient with phone {Phone}", request.Phone);
+            _logger.LogError(ex, "Unexpected error while registering patient with phone {Phone}", Pii.Phone(request.Phone));
             return Result.Failure("An error occurred while registering. Please try again later.");
             }
         }
@@ -135,7 +136,7 @@ public class RegistrationService : IRegistrationService
             if (await _userRepo.GetByPhoneAsync(normalizedPhone, ct) != null)
                 return Result.Failure("Phone Number already in use. Try a different one.");
 
-            var user = UserMappers.CreateForRole(request.FullName.Trim(), request.Email?.Trim(), normalizedPhone, role: "Staff", createdBy);
+            var user = UserMappers.CreateForRole(request.FullName.Trim(), request.Email?.Trim() ?? string.Empty, normalizedPhone, role: "Staff", createdBy);
             user.PasswordHash = _passwordHasher.HashPassword(user, request.Password);
             user.CreatedBy = createdBy;
 
@@ -147,19 +148,19 @@ public class RegistrationService : IRegistrationService
                 await _staffRepo.AddAsync(staff, ct);
                 await _uow.CommitAsync(ct);
 
-                _logger.LogInformation("New staff created. Phone number: {request.Phone}", request.Phone);
+                _logger.LogInformation("New staff created. Phone={Phone}", Pii.Phone(request.Phone));
                 return Result.Success("Staff created successfully.");
                 }
             catch (DbUpdateException dbEx)
                 {
                 await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while creating staff with phone {Phone}", normalizedPhone);
+                _logger.LogError(dbEx, "DB error while creating staff with phone {Phone}", Pii.Phone(normalizedPhone));
                 return Result.Failure("A database error occurred while creating the staff.");
                 }
             }
         catch (Exception ex)
             {
-            _logger.LogError(ex, "Unexpected error while creating staff with phone {Phone}", request.Phone);
+            _logger.LogError(ex, "Unexpected error while creating staff with phone {Phone}", Pii.Phone(request.Phone));
             return Result.Failure("An error occurred. Please try again later.");
             }
         }
@@ -258,7 +259,7 @@ public class RegistrationService : IRegistrationService
             if (await _userRepo.GetByPhoneAsync(normalizedPhone, ct) != null)
                 return Result.Failure("Phone Number already in use. Try a different one.");
 
-            var user = UserMappers.CreateForRole(request.FullName.Trim(), request.Email?.Trim(), normalizedPhone, role: "Doctor", createdBy);
+            var user = UserMappers.CreateForRole(request.FullName.Trim(), request.Email?.Trim() ?? string.Empty, normalizedPhone, role: "Doctor", createdBy);
             user.PasswordHash = _passwordHasher.HashPassword(user, request.Password);
             user.CreatedBy = createdBy;
 
@@ -281,13 +282,13 @@ public class RegistrationService : IRegistrationService
             catch (DbUpdateException dbEx)
                 {
                 await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while creating doctor with phone {Phone}", normalizedPhone);
+                _logger.LogError(dbEx, "DB error while creating doctor with phone {Phone}", Pii.Phone(normalizedPhone));
                 return Result.Failure("A database error occurred while creating the doctor.");
                 }
             }
         catch (Exception ex)
             {
-            _logger.LogError(ex, "Unexpected error while creating doctor with phone {Phone}", request.Phone);
+            _logger.LogError(ex, "Unexpected error while creating doctor with phone {Phone}", Pii.Phone(request.Phone));
             return Result.Failure("An error occurred. Please try again later.");
             }
         }
@@ -320,6 +321,11 @@ public class RegistrationService : IRegistrationService
         );
 
         await _providerRepo.AddAsync(provider, ct);
+
+        // Flush inside the caller's transaction so the identity value exists
+        // before it is assigned to Doctor.ProviderId.
+        await _uow.SaveChangesAsync(ct);
+
         return provider;
         }
 

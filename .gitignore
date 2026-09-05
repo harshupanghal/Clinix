@@ -365,3 +365,14 @@ FodyWeavers.xsd
 secrets/
 *.secret
 *.txt
+
+# Local / environment-specific configuration that may contain secrets.
+# appsettings.json itself IS tracked and must never contain real credentials -
+# see Clinix.Web/appsettings.Example.json for how to supply them.
+appsettings.Development.json
+appsettings.Local.json
+appsettings.Production.json
+appsettings.*.local.json
+.env
+.env.*
+!.env.example

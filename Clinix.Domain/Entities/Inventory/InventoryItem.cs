@@ -19,5 +19,8 @@ public class InventoryItem
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public ICollection<InventoryTransaction> Transactions { get; set; } = new List<InventoryTransaction>();
+
+    /// <summary>Optimistic concurrency token; EF throws DbUpdateConcurrencyException on a lost update.</summary>
+    public byte[] RowVersion { get; set; } = Array.Empty<byte>();
     }
 

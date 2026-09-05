@@ -1,6 +1,8 @@
-﻿namespace Clinix.Application.Services;
+namespace Clinix.Application.Services;
+
 using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Mappers;
 using Clinix.Domain.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -9,37 +11,43 @@ public sealed class FollowUpAppService : IFollowUpAppService
     {
     private readonly IAppointmentRepository _appointments;
     private readonly IFollowUpRepository _followUps;
+    private readonly IUnitOfWork _uow;
     private readonly ILogger<FollowUpAppService> _logger;
 
     public FollowUpAppService(
         IAppointmentRepository appointments,
         IFollowUpRepository followUps,
+        IUnitOfWork uow,
         ILogger<FollowUpAppService> logger)
         {
         _appointments = appointments;
         _followUps = followUps;
+        _uow = uow;
         _logger = logger;
         }
 
     public async Task<FollowUpDto> CreateAsync(CreateFollowUpRequest request, CancellationToken ct = default)
         {
-        var appt = await _appointments.GetByIdAsync(request.AppointmentId, ct)
-            ?? throw new KeyNotFoundException("Appointment not found.");
+        var followUp = await _uow.ExecuteInTransactionAsync(async token =>
+        {
+            var appt = await _appointments.GetByIdAsync(request.AppointmentId, token)
+                ?? throw new KeyNotFoundException("Appointment not found.");
 
-        // ✅ Create follow-up
-        var fu = appt.CreateFollowUp(request.DueBy, request.Reason);
+            var fu = appt.CreateFollowUp(request.DueBy, request.Reason);
+            await _followUps.AddAsync(fu, token);
 
-        // ✅ Save to get ID assigned
-        await _followUps.AddAsync(fu, ct);
-        await _appointments.UpdateAsync(appt, ct);
+            // Flush so the follow-up has an identity, then raise the event. The
+            // outbox row is written by the commit closing this transaction, so
+            // the follow-up and its notification are atomic.
+            await _uow.SaveChangesAsync(token);
+            fu.RaiseCreatedEvent();
 
-        // ✅ Raise event with proper ID
-        fu.RaiseCreatedEvent();
-        await _appointments.UpdateAsync(appt, ct); // Triggers event dispatch
+            return fu;
+        }, ct: ct);
 
-        _logger.LogInformation("✅ Follow-up #{FollowUpId} created successfully", fu.Id);
+        _logger.LogInformation("Follow-up {FollowUpId} created", followUp.Id);
 
-        return fu.ToDto();
+        return followUp.ToDto();
         }
 
     public async Task<bool> CompleteAsync(CompleteFollowUpRequest request, CancellationToken ct = default)
@@ -49,6 +57,7 @@ public sealed class FollowUpAppService : IFollowUpAppService
 
         fu.Complete(request.Notes);
         await _followUps.UpdateAsync(fu, ct);
+        await _uow.CommitAsync(ct);
 
         return true;
         }
@@ -60,6 +69,7 @@ public sealed class FollowUpAppService : IFollowUpAppService
 
         fu.Cancel(request.Notes);
         await _followUps.UpdateAsync(fu, ct);
+        await _uow.CommitAsync(ct);
 
         return true;
         }

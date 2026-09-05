@@ -1,4 +1,4 @@
-﻿using Blazored.Toast;
+using Blazored.Toast;
 using Clinix.Application.Interfaces;
 using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Interfaces.UserRepo;
@@ -21,6 +21,7 @@ using FluentValidation;
 using FluentValidation.AspNetCore;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using MudBlazor.Services;
 
@@ -39,14 +40,22 @@ builder.Services.AddSignalR();
 var connectionString = builder.Configuration.GetConnectionString("ClinixConnection")
                        ?? "Server=(localdb)\\mssqllocaldb;Database=ClxDb;Trusted_Connection=True;MultipleActiveResultSets=true;";
 
-//builder.Services.AddScoped<DomainEventDispatcher>();
-
-builder.Services.AddDbContext<ClinixDbContext>((sp, options) =>
+builder.Services.AddDbContext<ClinixDbContext>(options =>
 {
+    // NOTE: EnableRetryOnFailure is deliberately OFF.
+    //
+    // A retrying execution strategy refuses user-initiated transactions unless
+    // every one of them is wrapped in strategy.ExecuteAsync. Twenty call sites
+    // (DataSeeder, RegistrationService, UserManagementService,
+    // PatientDashboardService) still open transactions directly, so switching it
+    // on breaks them at runtime rather than at compile time.
+    //
+    // IUnitOfWork.ExecuteInTransactionAsync already routes through
+    // CreateExecutionStrategy, so it keeps working unchanged once those callers
+    // are migrated and this is turned back on.
     options.UseSqlServer(connectionString);
 
-    //var interceptor = new DomainEventSaveChangesInterceptor(sp);
-    //options.AddInterceptors(interceptor);
+    // Captures domain events into the outbox inside the caller's transaction.
     options.AddInterceptors(new DomainEventSaveChangesInterceptor());
 });
 
@@ -89,9 +98,10 @@ builder.Services.AddScoped<IContactProvider, DbContactProvider>();
 // Notification handlers (processes domain events)
 builder.Services.AddScoped<NotificationHandlers>();
 
-// Register workers WITHOUT auto-start (manual start after seeding)
-builder.Services.AddSingleton<OutboxProcessorWorker>();
-builder.Services.AddSingleton<FollowUpReminderWorker>();
+// Background workers, hosted properly so they get a real shutdown signal and
+// can finish in-flight work instead of being torn down mid-send.
+builder.Services.AddHostedService<OutboxProcessorWorker>();
+builder.Services.AddHostedService<FollowUpReminderWorker>();
 
 // UI SERVICES
 builder.Services.AddScoped<IRegistrationUiService, RegistrationUiService>();
@@ -117,11 +127,20 @@ builder.Services.AddAntiforgery(options =>
     options.Cookie.IsEssential = true;
 });
 
-// HTTP CLIENT
-builder.Services.AddScoped(sp => new HttpClient
+// RATE LIMITING - blunts credential stuffing against the phone-number login.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddFixedWindowLimiter("login", limiter =>
     {
-    BaseAddress = new Uri(builder.Configuration["AppBaseAddress"] ?? "https://localhost:5001/")
+        limiter.PermitLimit = 10;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
     });
+});
+
+builder.Services.AddHttpClient();
 
 // AUTHENTICATION & AUTHORIZATION
 const string AuthScheme = "clx-auth";
@@ -135,22 +154,28 @@ builder.Services.AddAuthentication(AuthScheme)
         options.AccessDeniedPath = "/access-denied";
         options.LogoutPath = "/logout";
         options.Cookie.HttpOnly = true;
-        options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        // Always, not SameAsRequest: the auth cookie must never travel in clear text.
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         options.Cookie.SameSite = SameSiteMode.Strict;
         options.Cookie.IsEssential = true;
         options.ExpireTimeSpan = TimeSpan.FromDays(1);
         options.SlidingExpiration = true;
     });
 
-//builder.Services.AddAuthorization(options =>
-//{
-//    options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin"));
-//    options.AddPolicy("DoctorOnly", policy => policy.RequireRole("Doctor"));
-//    options.AddPolicy("PatientOnly", policy => policy.RequireRole("Patient"));
-//    options.AddPolicy("ReceptionistOnly", policy => policy.RequireRole("Receptionist"));
-//    options.AddPolicy("ChemistOnly", policy => policy.RequireRole("Chemist"));
-//    options.AddPolicy("StaffOnly", policy => policy.RequireRole("Receptionist", "Chemist"));
-//});
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin"));
+    options.AddPolicy("DoctorOnly", policy => policy.RequireRole("Doctor"));
+    options.AddPolicy("PatientOnly", policy => policy.RequireRole("Patient"));
+    options.AddPolicy("ReceptionistOnly", policy => policy.RequireRole("Receptionist"));
+    options.AddPolicy("ChemistOnly", policy => policy.RequireRole("Chemist"));
+    options.AddPolicy("StaffOnly", policy => policy.RequireRole("Receptionist", "Chemist"));
+
+    // NOTE: the fail-closed default for routable components is applied in
+    // Components/Pages/_Imports.razor via [Authorize], not as an endpoint
+    // FallbackPolicy - an endpoint-level fallback would also gate the initial
+    // render of /login and produce a redirect loop.
+});
 
 builder.Services.AddScoped<AuthenticationStateProvider, ServerAuthenticationStateProvider>();
 
@@ -167,49 +192,16 @@ using (var scope = app.Services.CreateScope())
 
     try
         {
-        seedLogger.LogInformation(" Starting database seeding...");
+        seedLogger.LogInformation("Starting database seeding...");
         await DataSeeder.SeedAsync(scope.ServiceProvider);
-        seedLogger.LogInformation(" Database seeding completed!");
+        seedLogger.LogInformation("Database seeding completed.");
         }
     catch (Exception ex)
         {
-        seedLogger.LogError(ex, " Seeding failed: {Message}", ex.Message);
-        // Don't throw - let app start even if seeding fails
+        // Demo data is not worth failing startup over.
+        seedLogger.LogError(ex, "Seeding failed: {Message}", ex.Message);
         }
     }
-
-var workerLogger = app.Services.GetRequiredService<ILogger<Program>>();
-workerLogger.LogInformation(" Starting background workers...");
-
-// Start OutboxProcessorWorker
-_ = Task.Run(async () =>
-{
-    try
-        {
-        var worker = app.Services.GetRequiredService<OutboxProcessorWorker>();
-        await worker.StartAsync(CancellationToken.None);
-        workerLogger.LogInformation(" OutboxProcessorWorker started");
-        }
-    catch (Exception ex)
-        {
-        workerLogger.LogError(ex, " Failed to start OutboxProcessorWorker");
-        }
-});
-
-// Start FollowUpReminderWorker  
-_ = Task.Run(async () =>
-{
-    try
-        {
-        var worker = app.Services.GetRequiredService<FollowUpReminderWorker>();
-        await worker.StartAsync(CancellationToken.None);
-        workerLogger.LogInformation(" FollowUpReminderWorker started");
-        }
-    catch (Exception ex)
-        {
-        workerLogger.LogError(ex, " Failed to start FollowUpReminderWorker");
-        }
-});
 
 // MIDDLEWARES
 if (!app.Environment.IsDevelopment())
@@ -222,9 +214,23 @@ else
     app.UseDeveloperExceptionPage();
     }
 
+// Baseline security headers.
+app.Use(async (context, next) =>
+{
+    var headers = context.Response.Headers;
+    headers["X-Content-Type-Options"] = "nosniff";
+    headers["X-Frame-Options"] = "DENY";
+    headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()";
+
+    await next();
+});
+
 app.UseHttpsRedirection();
 app.UseStaticFiles();
 app.UseRouting();
+
+app.UseRateLimiter();
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -236,6 +242,5 @@ app.MapControllers();
 app.MapRazorComponents<App>()
    .AddInteractiveServerRenderMode();
 
-workerLogger.LogInformation("Clinix HMS started successfully!");
+app.Logger.LogInformation("Clinix HMS started.");
 app.Run();
-

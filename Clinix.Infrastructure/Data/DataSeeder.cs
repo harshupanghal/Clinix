@@ -29,31 +29,34 @@ public static class DataSeeder
 
     private static class SeedData
         {
-        public const string DEFAULT_PASSWORD = "Test@123";
-        public static string AdminEmail = "admin@hms.local";
-        public static string AdminPassword = "Admin@123#";
+        // Passwords are never hardcoded. They are supplied via configuration
+        // (User Secrets locally, environment variables when deployed) and the
+        // seeder refuses to run without them. See appsettings.Example.json.
+        public static string DefaultUserPassword = "";
+        public static string AdminEmail = "admin@clinix.local";
+        public static string AdminPassword = "";
 
         /// <summary>
         /// 15 Doctor users - Phone: 9100000001-9100000015
         /// </summary>
         public static readonly List<UserSeedData> Doctors = new()
         {
-            new("Dr. Ramesh Gupta", "ramesh.gupta@hms.local", "9100000001"),
-            new("Dr. Himanshu Jhajaria", "harshu7850@gmail.com", "8168421641"),
-            new("Dr. Priya Nair", "priya.nair@hms.local", "9100000002"),
-            new("Dr. Arjun Verma", "arjun.verma@hms.local", "9100000003"),
-            new("Dr. Anjali Reddy", "anjali.reddy@hms.local", "9100000004"),
-            new("Dr. Vikram Menon", "vikram.menon@hms.local", "9100000005"),
-            new("Dr. Sunil Iyer", "sunil.iyer@hms.local", "9100000006"),
-            new("Dr. Meera Joshi", "meera.joshi@hms.local", "9100000007"),
-            new("Dr. Rajesh Kumar", "rajesh.kumar@hms.local", "9100000008"),
-            new("Dr. Kavita Shah", "kavita.shah@hms.local", "9100000009"),
-            new("Dr. Ashok Pillai", "ashok.pillai@hms.local", "9100000010"),
-            new("Dr. Lakshmi Rao", "lakshmi.rao@hms.local", "9100000011"),
-            new("Dr. Karan Desai", "karan.desai@hms.local", "9100000012"),
-            new("Dr. Ritu Bansal", "ritu.bansal@hms.local", "9100000013"),
-            new("Dr. Anil Shetty", "anil.shetty@hms.local", "9100000014"),
-            //new("Dr. Pooja Kapoor", "pooja.kapoor@hms.local", "9100000015")
+            new("Dr. Ramesh Gupta", "ramesh.gupta@example.com", "9100000001"),
+            new("Dr. Himanshu Jhajaria", "himanshu.jhajaria@example.com", "9100000016"),
+            new("Dr. Priya Nair", "priya.nair@example.com", "9100000002"),
+            new("Dr. Arjun Verma", "arjun.verma@example.com", "9100000003"),
+            new("Dr. Anjali Reddy", "anjali.reddy@example.com", "9100000004"),
+            new("Dr. Vikram Menon", "vikram.menon@example.com", "9100000005"),
+            new("Dr. Sunil Iyer", "sunil.iyer@example.com", "9100000006"),
+            new("Dr. Meera Joshi", "meera.joshi@example.com", "9100000007"),
+            new("Dr. Rajesh Kumar", "rajesh.kumar@example.com", "9100000008"),
+            new("Dr. Kavita Shah", "kavita.shah@example.com", "9100000009"),
+            new("Dr. Ashok Pillai", "ashok.pillai@example.com", "9100000010"),
+            new("Dr. Lakshmi Rao", "lakshmi.rao@example.com", "9100000011"),
+            new("Dr. Karan Desai", "karan.desai@example.com", "9100000012"),
+            new("Dr. Ritu Bansal", "ritu.bansal@example.com", "9100000013"),
+            new("Dr. Anil Shetty", "anil.shetty@example.com", "9100000014"),
+            //new("Dr. Pooja Kapoor", "pooja.kapoor@example.com", "9100000015")
         };
 
         /// <summary>
@@ -61,12 +64,12 @@ public static class DataSeeder
         /// </summary>
         public static readonly List<UserSeedData> Patients = new()
         {
-            new("Ravi Mehta", "ravi.mehta@hms.local", "9200000001"),
-            new("Neha Sharma", "neha.sharma@hms.local", "9200000002"),
-            new("Harsh Panghal","panghalharsh02@gmail.com","9729837834")
-            //new("Suresh Kumar", "suresh.kumar@hms.local", "9200000003"),
-            //new("Anjali Desai", "anjali.desai@hms.local", "9200000004"),
-            //new("Karan Singh", "karan.singh@hms.local", "9200000005")
+            new("Ravi Mehta", "ravi.mehta@example.com", "9200000001"),
+            new("Neha Sharma", "neha.sharma@example.com", "9200000002"),
+            new("Harsh Panghal", "harsh.panghal@example.com", "9200000006")
+            //new("Suresh Kumar", "suresh.kumar@example.com", "9200000003"),
+            //new("Anjali Desai", "anjali.desai@example.com", "9200000004"),
+            //new("Karan Singh", "karan.singh@example.com", "9200000005")
         };
 
         /// <summary>
@@ -74,8 +77,8 @@ public static class DataSeeder
         /// </summary>
         public static readonly List<StaffSeedData> Staff = new()
         {
-            new("Pooja Joshi", "pooja.joshi@hms.local", "9300000001", "Receptionist", "Front Desk"),
-            new("Vikram Singh", "vikram.singh@hms.local", "9300000002", "Chemist", "Pharmacy")
+            new("Pooja Joshi", "pooja.joshi@example.com", "9300000001", "Receptionist", "Front Desk"),
+            new("Vikram Singh", "vikram.singh@example.com", "9300000002", "Chemist", "Pharmacy")
         };
 
         /// <summary>
@@ -169,6 +172,16 @@ public static class DataSeeder
         var loggerFactory = serviceProvider.GetRequiredService<ILoggerFactory>();
         var logger = loggerFactory.CreateLogger(typeof(DataSeeder).FullName!);
 
+        // Seeding is opt-out via configuration so deployed environments can run
+        // without demo data. Unset or unparseable means enabled, preserving
+        // existing local behaviour.
+        var configuration = serviceProvider.GetRequiredService<IConfiguration>();
+        if (bool.TryParse(configuration["Seeding:Enabled"], out var seedingEnabled) && !seedingEnabled)
+            {
+            logger.LogInformation("Seeding is disabled (Seeding:Enabled = false). Skipping.");
+            return;
+            }
+
         DomainEventDispatcher.IsSeeding = true;
 
         try
@@ -222,7 +235,19 @@ public static class DataSeeder
             logger.LogInformation("🌱 Starting seed attempt {Retry} of {Max}", seedStatus.RetryCount, MAX_RETRIES);
 
             SeedData.AdminEmail = config["SeedAdmin:Email"] ?? SeedData.AdminEmail;
-            SeedData.AdminPassword = config["SeedAdmin:Password"] ?? SeedData.AdminPassword;
+            SeedData.AdminPassword = config["SeedAdmin:Password"] ?? "";
+            SeedData.DefaultUserPassword = config["Seeding:DefaultUserPassword"] ?? "";
+
+            // Fail loudly rather than silently seeding well-known credentials.
+            // Program.cs logs this and lets the app start without demo data.
+            if (string.IsNullOrWhiteSpace(SeedData.AdminPassword) ||
+                string.IsNullOrWhiteSpace(SeedData.DefaultUserPassword))
+                {
+                throw new InvalidOperationException(
+                    "Seeding aborted: 'SeedAdmin:Password' and 'Seeding:DefaultUserPassword' are not configured. " +
+                    "Set them via User Secrets (dotnet user-secrets set \"SeedAdmin:Password\" \"...\") " +
+                    "or environment variables (SeedAdmin__Password=...). See appsettings.Example.json.");
+                }
 
             var passwordHasher = new PasswordHasher<User>();
 
@@ -388,7 +413,7 @@ public static class DataSeeder
                 CreatedBy = "system",
                 CreatedAt = DateTime.UtcNow
                 };
-            user.PasswordHash = passwordHasher.HashPassword(user, SeedData.DEFAULT_PASSWORD);
+            user.PasswordHash = passwordHasher.HashPassword(user, SeedData.DefaultUserPassword);
             await userRepo.AddAsync(user, ct);
             doctorUsers.Add(user);
             }
@@ -482,7 +507,7 @@ public static class DataSeeder
                 CreatedBy = "system",
                 CreatedAt = DateTime.UtcNow
                 };
-            user.PasswordHash = passwordHasher.HashPassword(user, SeedData.DEFAULT_PASSWORD);
+            user.PasswordHash = passwordHasher.HashPassword(user, SeedData.DefaultUserPassword);
             await userRepo.AddAsync(user, ct);
             patientUsers.Add(user);
             }
@@ -611,7 +636,7 @@ public static class DataSeeder
                 CreatedBy = "system",
                 CreatedAt = DateTime.UtcNow
                 };
-            user.PasswordHash = passwordHasher.HashPassword(user, SeedData.DEFAULT_PASSWORD);
+            user.PasswordHash = passwordHasher.HashPassword(user, SeedData.DefaultUserPassword);
             await userRepo.AddAsync(user, ct);
             staffUsers.Add(user);
             }
@@ -731,7 +756,7 @@ public static class DataSeeder
         logger.LogInformation("║ Appointments:      15              ║");
         logger.LogInformation("║ Inventory:          8              ║");
         logger.LogInformation("╠════════════════════════════════════╣");
-        logger.LogInformation("║ Default Password: Test@123         ║");
+        logger.LogInformation("║ Passwords: see configuration       ║");
         logger.LogInformation("╚════════════════════════════════════╝");
         }
 

@@ -47,6 +47,9 @@ public class ClinixDbContext : DbContext
             b.Property(x => x.IsDeleted).HasDefaultValue(false);
             b.Property(x => x.IsProfileCompleted).HasDefaultValue(false);
             b.HasIndex(x => x.Phone).IsUnique();
+            // Email is unique among live users. Filtered so soft-deleted rows do
+            // not permanently reserve an address.
+            b.HasIndex(x => x.Email).IsUnique().HasFilter("[IsDeleted] = 0 AND [Email] IS NOT NULL AND [Email] <> ''");
         });
 
         // Patients
@@ -162,6 +165,7 @@ public class ClinixDbContext : DbContext
             b.HasIndex(a => a.ProviderId);
             b.HasIndex(a => a.PatientId);
             b.HasIndex(a => new { a.ProviderId, a.Status });
+            b.Property(a => a.RowVersion).IsRowVersion();
         });
 
 
@@ -178,6 +182,7 @@ public class ClinixDbContext : DbContext
             b.Property(f => f.InitialNotificationSent).HasDefaultValue(false);
             b.HasIndex(f => f.AppointmentId);
             b.HasIndex(f => new { f.Status, f.DueBy });
+            b.Property(f => f.RowVersion).IsRowVersion();
         });
 
         // SymptomKeyword
@@ -197,7 +202,19 @@ public class ClinixDbContext : DbContext
             b.HasKey(x => x.Id);
             b.Property(x => x.Type).IsRequired().HasMaxLength(100);
             b.Property(x => x.PayloadJson).IsRequired();
-            b.HasIndex(x => new { x.Processed, x.OccurredAtUtc });
+            b.Property(x => x.Channel).HasMaxLength(50);
+            b.Property(x => x.LockedBy).HasMaxLength(100);
+            b.Property(x => x.LastError).HasMaxLength(2000);
+
+            // Covers the relay's claim query: unprocessed, not dead-lettered,
+            // due for another attempt, and not currently leased.
+            b.HasIndex(x => new { x.Processed, x.NextAttemptAtUtc, x.LockedUntilUtc })
+             .HasDatabaseName("IX_OutboxMessages_Claim");
+
+            // Supports the dead-letter admin view.
+            b.HasIndex(x => x.DeadLetteredAtUtc)
+             .HasDatabaseName("IX_OutboxMessages_DeadLettered")
+             .HasFilter("[DeadLetteredAtUtc] IS NOT NULL");
         });
 
         // Inventory
@@ -205,6 +222,7 @@ public class ClinixDbContext : DbContext
         {
             b.ToTable("InventoryItems");
             b.HasKey(x => x.Id);
+            b.Property(x => x.RowVersion).IsRowVersion();
             b.HasMany(i => i.Transactions)
                 .WithOne(t => t.InventoryItem)
                 .HasForeignKey(t => t.InventoryItemId)

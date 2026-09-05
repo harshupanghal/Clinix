@@ -1,4 +1,5 @@
 ﻿@page "/admin/symptom-mapping"
+@attribute [Authorize(Roles = "Admin")]
 @rendermode InteractiveServer
 @using Clinix.Domain.Interfaces
 @using Clinix.Domain.Entities

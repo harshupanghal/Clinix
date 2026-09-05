@@ -1,24 +1,37 @@
-﻿using Clinix.Domain.Events;
+using System.Text.Json;
+using Clinix.Domain.Entities;
+using Clinix.Domain.Events;
 using Clinix.Infrastructure.Notifications;
 using Clinix.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using System.Text.Json;
 
 namespace Clinix.Infrastructure.Background;
 
 /// <summary>
-/// Background worker that processes notification events from OutboxMessages table.
-/// Runs every 10 seconds to ensure reliable, asynchronous notification delivery.
+/// Relays outbox messages to their notification handlers.
+///
+/// Safe to run on several instances at once. Each tick claims a batch by
+/// stamping a time-boxed lease on the rows in a single atomic UPDATE, so two
+/// workers never take the same message. If a worker dies mid-send the lease
+/// expires and the message returns to the pool, which makes delivery
+/// at-least-once - so handlers must be idempotent.
+///
+/// Failures back off exponentially with jitter. A message that exhausts its
+/// attempts is dead-lettered along with its error rather than silently dropped.
 /// </summary>
 public sealed class OutboxProcessorWorker : BackgroundService
     {
+    private const int BatchSize = 20;
+    private const int MaxAttempts = 5;
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(2);
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<OutboxProcessorWorker> _logger;
-    private int _processedCount = 0;
-    private int _failedCount = 0;
+    private readonly string _workerId = $"{Environment.MachineName}:{Environment.ProcessId}";
 
     public OutboxProcessorWorker(IServiceScopeFactory scopeFactory, ILogger<OutboxProcessorWorker> logger)
         {
@@ -29,165 +42,197 @@ public sealed class OutboxProcessorWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
         _logger.LogInformation(
-            "\n" +
-            "╔═══════════════════════════════════════════════════════════════╗\n" +
-            "║  🚀 OUTBOX PROCESSOR WORKER STARTED                          ║\n" +
-            "║  📦 Polling Interval: 10 seconds                             ║\n" +
-            "║  🔄 Max Retries: 3 attempts per message                      ║\n" +
-            "╚═══════════════════════════════════════════════════════════════╝");
+            "Outbox relay started. WorkerId={WorkerId} PollInterval={PollSeconds}s MaxAttempts={MaxAttempts}",
+            _workerId, PollInterval.TotalSeconds, MaxAttempts);
 
-        var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        using var timer = new PeriodicTimer(PollInterval);
 
         try
             {
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            do
                 {
-                using var scope = _scopeFactory.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<ClinixDbContext>();
-                var handlers = scope.ServiceProvider.GetRequiredService<NotificationHandlers>();
-
-                var messages = await db.OutboxMessages
-                    .Where(m => !m.Processed && m.Channel == "Notification" && m.AttemptCount < 3)
-                    .OrderBy(m => m.OccurredAtUtc)
-                    .Take(20)
-                    .ToListAsync(stoppingToken);
-
-                if (messages.Any())
+                try
                     {
-                    _logger.LogInformation(
-                        "\n📨 [OUTBOX PROCESSING BATCH]\n" +
-                        "   Found {Count} pending messages\n" +
-                        "   Timestamp: {Timestamp}",
-                        messages.Count,
-                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                    await ProcessBatchAsync(stoppingToken);
                     }
-
-                foreach (var msg in messages)
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {
-                    try
-                        {
-                        _logger.LogInformation(
-                            "   ⚙️  Processing Message #{Id} | Type: {Type} | Attempt: {Attempt}",
-                            msg.Id, msg.Type, msg.AttemptCount + 1);
-
-                        await ProcessEventAsync(msg, handlers, stoppingToken);
-
-                        msg.Processed = true;
-                        msg.ProcessedAtUtc = DateTime.UtcNow;
-                        _processedCount++;
-
-                        _logger.LogInformation(
-                            "   ✅ Message #{Id} processed successfully\n",
-                            msg.Id);
-                        }
-                    catch (Exception ex)
-                        {
-                        msg.AttemptCount++;
-                        _failedCount++;
-
-                        _logger.LogError(
-                            "   ❌ Message #{Id} failed (Attempt {Attempt}/3)\n" +
-                            "      Error: {Error}\n",
-                            msg.Id, msg.AttemptCount, ex.Message);
-
-                        if (msg.AttemptCount >= 3)
-                            {
-                            msg.Processed = true;
-                            _logger.LogWarning(
-                                "   ⚠️  Message #{Id} marked as failed (max retries exceeded)\n",
-                                msg.Id);
-                            }
-                        }
+                    throw;
                     }
-
-                if (messages.Any())
+                catch (Exception ex)
                     {
-                    await db.SaveChangesAsync(stoppingToken);
-
-                    _logger.LogInformation(
-                        "📊 [BATCH COMPLETE] Processed: {Processed} | Failed: {Failed} | Total Stats: ✅ {TotalSuccess} ❌ {TotalFailed}\n",
-                        messages.Count(m => m.Processed && m.AttemptCount < 3),
-                        messages.Count(m => !m.Processed || m.AttemptCount >= 3),
-                        _processedCount,
-                        _failedCount);
+                    // One bad tick must not take the relay down.
+                    _logger.LogError(ex, "Outbox relay tick failed; retrying next interval");
                     }
                 }
+            while (await timer.WaitForNextTickAsync(stoppingToken));
             }
         catch (OperationCanceledException)
             {
-            _logger.LogInformation("\n🛑 OutboxProcessorWorker stopping gracefully...");
-            }
-        catch (Exception ex)
-            {
-            _logger.LogCritical(ex, "\n💥 FATAL ERROR in OutboxProcessorWorker: {Error}", ex.Message);
-            }
-        finally
-            {
-            _logger.LogInformation(
-                "\n" +
-                "╔═══════════════════════════════════════════════════════════════╗\n" +
-                "║  🛑 OUTBOX PROCESSOR WORKER STOPPED                          ║\n" +
-                "║  📊 Final Stats - Processed: {Processed,-31} ║\n" +
-                "║                   Failed: {Failed,-34} ║\n" +
-                "╚═══════════════════════════════════════════════════════════════╝",
-                _processedCount, _failedCount);
+            _logger.LogInformation("Outbox relay stopping. WorkerId={WorkerId}", _workerId);
             }
         }
 
-    private async Task ProcessEventAsync(
-    Clinix.Domain.Entities.OutboxMessage msg,
-    NotificationHandlers handlers,
-    CancellationToken ct)
+    private async Task ProcessBatchAsync(CancellationToken ct)
+        {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ClinixDbContext>();
+        var handlers = scope.ServiceProvider.GetRequiredService<NotificationHandlers>();
+
+        var claimed = await ClaimBatchAsync(db, ct);
+        if (claimed.Count == 0) return;
+
+        _logger.LogInformation("Outbox relay claimed {Count} message(s)", claimed.Count);
+
+        foreach (var message in claimed)
+            {
+            if (ct.IsCancellationRequested) break;
+
+            // Committed per message: a failure late in the batch must not cause
+            // already-delivered messages to be sent again on the next tick.
+            try
+                {
+                await DispatchAsync(message, handlers, ct);
+
+                message.Processed = true;
+                message.ProcessedAtUtc = DateTime.UtcNow;
+                message.LockedUntilUtc = null;
+                message.LockedBy = null;
+                await db.SaveChangesAsync(ct);
+
+                _logger.LogInformation(
+                    "Outbox message {MessageId} ({Type}) delivered", message.Id, message.Type);
+                }
+            catch (Exception ex)
+                {
+                await RecordFailureAsync(db, message, ex, ct);
+                }
+            }
+        }
+
+    /// <summary>
+    /// Atomically leases up to <see cref="BatchSize"/> due messages to this
+    /// worker and returns them. UPDATE ... OUTPUT is a single statement, so
+    /// concurrent workers cannot claim overlapping sets; READPAST skips rows
+    /// another worker is mid-claim on instead of blocking behind them.
+    /// </summary>
+    private async Task<List<OutboxMessage>> ClaimBatchAsync(ClinixDbContext db, CancellationToken ct)
+        {
+        var now = DateTime.UtcNow;
+        var leaseUntil = now.Add(LeaseDuration);
+
+        var sql = $@"
+            UPDATE TOP ({BatchSize}) m
+            SET m.[LockedUntilUtc] = {{0}},
+                m.[LockedBy]       = {{1}}
+            OUTPUT INSERTED.*
+            FROM [OutboxMessages] AS m WITH (ROWLOCK, READPAST, UPDLOCK)
+            WHERE m.[Processed] = 0
+              AND m.[DeadLetteredAtUtc] IS NULL
+              AND m.[AttemptCount] < {MaxAttempts}
+              AND m.[NextAttemptAtUtc] <= {{2}}
+              AND (m.[LockedUntilUtc] IS NULL OR m.[LockedUntilUtc] < {{3}})";
+
+        return await db.OutboxMessages
+            .FromSqlRaw(sql, leaseUntil, _workerId, now, now)
+            .ToListAsync(ct);
+        }
+
+    private async Task RecordFailureAsync(
+        ClinixDbContext db, OutboxMessage message, Exception ex, CancellationToken ct)
+        {
+        message.AttemptCount++;
+        message.LastError = Truncate(ex.Message, 2000);
+        message.LockedUntilUtc = null;
+        message.LockedBy = null;
+
+        if (message.AttemptCount >= MaxAttempts)
+            {
+            message.DeadLetteredAtUtc = DateTime.UtcNow;
+
+            _logger.LogError(ex,
+                "Outbox message {MessageId} ({Type}) dead-lettered after {Attempts} attempts",
+                message.Id, message.Type, message.AttemptCount);
+            }
+        else
+            {
+            message.NextAttemptAtUtc = DateTime.UtcNow.Add(BackoffFor(message.AttemptCount));
+
+            _logger.LogWarning(ex,
+                "Outbox message {MessageId} ({Type}) failed on attempt {Attempt}; next attempt {NextAttempt:o}",
+                message.Id, message.Type, message.AttemptCount, message.NextAttemptAtUtc);
+            }
+
+        try
+            {
+            await db.SaveChangesAsync(ct);
+            }
+        catch (Exception saveEx)
+            {
+            // The lease expires on its own, so the message is not stranded.
+            _logger.LogError(saveEx,
+                "Could not persist failure state for outbox message {MessageId}", message.Id);
+            }
+        }
+
+    /// <summary>Exponential backoff with jitter, so retries after an outage do not thunder.</summary>
+    private static TimeSpan BackoffFor(int attempt)
+        {
+        var seconds = Math.Min(Math.Pow(2, attempt) * 15, TimeSpan.FromHours(1).TotalSeconds);
+        var jitter = Random.Shared.NextDouble() * 0.3 * seconds;
+
+        return TimeSpan.FromSeconds(seconds + jitter);
+        }
+
+    private static string Truncate(string value, int max)
+        => value.Length <= max ? value : value[..max];
+
+    private static async Task DispatchAsync(OutboxMessage msg, NotificationHandlers handlers, CancellationToken ct)
         {
         switch (msg.Type)
             {
             case nameof(AppointmentScheduled):
-                var scheduled = JsonSerializer.Deserialize<AppointmentScheduled>(msg.PayloadJson);
-                if (scheduled != null)
-                    await handlers.HandleAppointmentScheduledAsync(scheduled, ct);
+                await HandleAsync<AppointmentScheduled>(msg, handlers.HandleAppointmentScheduledAsync, ct);
                 break;
 
             case nameof(AppointmentCancelled):
-                var cancelled = JsonSerializer.Deserialize<AppointmentCancelled>(msg.PayloadJson);
-                if (cancelled != null)
-                    await handlers.HandleAppointmentCancelledAsync(cancelled, ct);
+                await HandleAsync<AppointmentCancelled>(msg, handlers.HandleAppointmentCancelledAsync, ct);
                 break;
 
             case nameof(AppointmentRescheduled):
-                var rescheduled = JsonSerializer.Deserialize<AppointmentRescheduled>(msg.PayloadJson);
-                if (rescheduled != null)
-                    await handlers.HandleAppointmentRescheduledAsync(rescheduled, ct);
+                await HandleAsync<AppointmentRescheduled>(msg, handlers.HandleAppointmentRescheduledAsync, ct);
                 break;
 
-            // ✅ NEW CASES
             case nameof(AppointmentCompleted):
-                var completed = JsonSerializer.Deserialize<AppointmentCompleted>(msg.PayloadJson);
-                if (completed != null)
-                    await handlers.HandleAppointmentCompletedAsync(completed, ct);
+                await HandleAsync<AppointmentCompleted>(msg, handlers.HandleAppointmentCompletedAsync, ct);
                 break;
 
             case nameof(AppointmentApproved):
-                var approved = JsonSerializer.Deserialize<AppointmentApproved>(msg.PayloadJson);
-                if (approved != null)
-                    await handlers.HandleAppointmentApprovedAsync(approved, ct);
+                await HandleAsync<AppointmentApproved>(msg, handlers.HandleAppointmentApprovedAsync, ct);
                 break;
 
             case nameof(AppointmentRejected):
-                var rejected = JsonSerializer.Deserialize<AppointmentRejected>(msg.PayloadJson);
-                if (rejected != null)
-                    await handlers.HandleAppointmentRejectedAsync(rejected, ct);
+                await HandleAsync<AppointmentRejected>(msg, handlers.HandleAppointmentRejectedAsync, ct);
                 break;
 
             case nameof(FollowUpCreated):
-                var followUpCreated = JsonSerializer.Deserialize<FollowUpCreated>(msg.PayloadJson);
-                if (followUpCreated != null)
-                    await handlers.HandleFollowUpCreatedAsync(followUpCreated, ct);
+                await HandleAsync<FollowUpCreated>(msg, handlers.HandleFollowUpCreatedAsync, ct);
                 break;
 
             default:
-                _logger.LogWarning("      ⚠️  Unknown event type: {Type}", msg.Type);
-                break;
+                // Unroutable: dead-letter rather than burn retries on it.
+                throw new NotSupportedException(
+                    $"No handler registered for outbox message type '{msg.Type}'.");
             }
         }
 
+    private static async Task HandleAsync<TEvent>(
+        OutboxMessage msg, Func<TEvent, CancellationToken, Task> handler, CancellationToken ct)
+        {
+        var payload = JsonSerializer.Deserialize<TEvent>(msg.PayloadJson)
+            ?? throw new InvalidOperationException(
+                $"Outbox message {msg.Id} payload does not deserialize to {typeof(TEvent).Name}.");
+
+        await handler(payload, ct);
+        }
     }

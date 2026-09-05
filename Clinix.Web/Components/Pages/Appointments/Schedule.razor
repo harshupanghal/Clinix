@@ -326,7 +326,6 @@
     private bool _submitting;
     private string? Error;
 
-    private bool _authorized;
     private CurrentUserInfo _userInfo = new(false, "", "", "");
     private long _patientId;
 
@@ -349,7 +348,6 @@
         }
         else
         {
-            _authorized = false;
             Error = "Patient ID not found. Please complete your profile.";
         }
     }

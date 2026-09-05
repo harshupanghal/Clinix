@@ -1,164 +1,145 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Mail;
+using Clinix.Application.Common;
 using Clinix.Application.Interfaces;
 using Clinix.Application.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Twilio;
+using Twilio.Rest.Api.V2010.Account;
+using Twilio.Types;
 
 namespace Clinix.Infrastructure.Messaging;
 
 /// <summary>
-/// Production notification sender with detailed SMS logging for development.
-/// Email: Sends via SMTP when configured
-/// SMS: Logs detailed message content (ready for Twilio integration)
+/// Delivers notifications over SMTP and Twilio.
+///
+/// Recipients and message bodies are PII, so nothing here logs them in the
+/// clear - addresses are masked and content is reduced to a length. Failures
+/// are rethrown so the outbox relay can count the attempt, back off, and
+/// eventually dead-letter the message rather than losing it.
 /// </summary>
 public sealed class RealNotificationSender : INotificationSender
     {
-    private readonly NotificationsOptions _opts;
+    private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly IOptionsMonitor<NotificationsOptions> _options;
     private readonly ILogger<RealNotificationSender> _logger;
-    private readonly bool _twilioConfigured;
 
-    public RealNotificationSender(IOptions<NotificationsOptions> opts, ILogger<RealNotificationSender> logger)
+    // IOptionsMonitor rather than IOptions: this is a singleton, and reading a
+    // snapshot once at construction would pin stale configuration for the life
+    // of the process.
+    public RealNotificationSender(
+        IOptionsMonitor<NotificationsOptions> options,
+        ILogger<RealNotificationSender> logger)
         {
-        _opts = opts.Value;
+        _options = options;
         _logger = logger;
-
-        // Check if Twilio is fully configured
-        _twilioConfigured = !string.IsNullOrWhiteSpace(_opts.Twilio.AccountSid)
-                          && !string.IsNullOrWhiteSpace(_opts.Twilio.AuthToken)
-                          && !string.IsNullOrWhiteSpace(_opts.Twilio.FromPhone);
         }
 
-    /// <summary>
-    /// Sends email via SMTP. Logs to console if notifications disabled.
-    /// </summary>
     public async Task SendEmailAsync(string to, string subject, string body, CancellationToken ct = default)
         {
+        var opts = _options.CurrentValue;
+
+        if (!opts.Enabled)
+            {
+            _logger.LogInformation(
+                "Email suppressed (notifications disabled). To={To} Subject={Subject}",
+                Pii.Email(to), subject);
+            return;
+            }
+
+        if (string.IsNullOrWhiteSpace(opts.Smtp.Host) || string.IsNullOrWhiteSpace(opts.Smtp.User))
+            {
+            _logger.LogWarning("SMTP is not configured; email to {To} was not sent.", Pii.Email(to));
+            return;
+            }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(SendTimeout);
+
         try
             {
-            if (!_opts.Enabled)
+            using var client = new SmtpClient(opts.Smtp.Host, opts.Smtp.Port)
                 {
-                _logger.LogInformation(
-                    "📧 [DEV MODE - EMAIL NOT SENT]\n" +
-                    "   To: {To}\n" +
-                    "   Subject: {Subject}\n" +
-                    "   Body Preview: {BodyPreview}",
-                    to, subject, body.Length > 100 ? body.Substring(0, 100) + "..." : body);
-                return;
-                }
-
-            // Validate SMTP configuration
-            if (string.IsNullOrWhiteSpace(_opts.Smtp.Host) || string.IsNullOrWhiteSpace(_opts.Smtp.User))
-                {
-                _logger.LogWarning("⚠️ SMTP not configured. Email to {To} not sent.", to);
-                return;
-                }
-
-            using var client = new SmtpClient(_opts.Smtp.Host, _opts.Smtp.Port)
-                {
-                EnableSsl = _opts.Smtp.EnableSsl,
-                Credentials = new NetworkCredential(_opts.Smtp.User, _opts.Smtp.Password)
+                EnableSsl = opts.Smtp.EnableSsl,
+                Credentials = new NetworkCredential(opts.Smtp.User, opts.Smtp.Password)
                 };
 
-            using var msg = new MailMessage(
-                new MailAddress(_opts.Smtp.FromEmail, _opts.Smtp.FromName),
+            using var message = new MailMessage(
+                new MailAddress(opts.Smtp.FromEmail, opts.Smtp.FromName),
                 new MailAddress(to))
                 {
                 Subject = subject,
                 Body = body,
-                IsBodyHtml = true
+                IsBodyHtml = false
                 };
 
-            await client.SendMailAsync(msg, ct);
+            await client.SendMailAsync(message, timeout.Token);
 
             _logger.LogInformation(
-                "✅ [EMAIL SENT SUCCESSFULLY]\n" +
-                "   To: {To}\n" +
-                "   Subject: {Subject}\n" +
-                "   Timestamp: {Timestamp}",
-                to, subject, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                "Email sent. To={To} Subject={Subject} Body={Body}",
+                Pii.Email(to), subject, Pii.Content(body));
+            }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            _logger.LogError("Email to {To} timed out after {Seconds}s.", Pii.Email(to), SendTimeout.TotalSeconds);
+            throw new TimeoutException($"SMTP send exceeded {SendTimeout.TotalSeconds}s.");
             }
         catch (Exception ex)
             {
-            _logger.LogError(ex,
-                "❌ [EMAIL SEND FAILED]\n" +
-                "   To: {To}\n" +
-                "   Subject: {Subject}\n" +
-                "   Error: {Error}",
-                to, subject, ex.Message);
+            _logger.LogError(ex, "Email to {To} failed.", Pii.Email(to));
             throw;
             }
         }
 
-    /// <summary>
-    /// Sends SMS via Twilio (if configured) or logs detailed message for development.
-    /// Perfect for testing before purchasing Twilio numbers.
-    /// </summary>
     public async Task SendSmsAsync(string to, string message, CancellationToken ct = default)
         {
+        var opts = _options.CurrentValue;
+
+        var twilioConfigured =
+            !string.IsNullOrWhiteSpace(opts.Twilio.AccountSid)
+            && !string.IsNullOrWhiteSpace(opts.Twilio.AuthToken)
+            && !string.IsNullOrWhiteSpace(opts.Twilio.FromPhone);
+
+        if (!opts.Enabled)
+            {
+            _logger.LogInformation(
+                "SMS suppressed (notifications disabled). To={To} Body={Body}",
+                Pii.Phone(to), Pii.Content(message));
+            return;
+            }
+
+        if (!twilioConfigured)
+            {
+            _logger.LogWarning("Twilio is not configured; SMS to {To} was not sent.", Pii.Phone(to));
+            return;
+            }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(SendTimeout);
+
         try
             {
-            // Always log SMS content for development/debugging
-            _logger.LogInformation(
-                "📱 [SMS MESSAGE DETAILS]\n" +
-                "   ╔════════════════════════════════════════════════════════════╗\n" +
-                "   ║ TO: {To,-54} ║\n" +
-                "   ║ MESSAGE: {MessagePreview,-48} ║\n" +
-                "   ║ LENGTH: {Length,-51} ║\n" +
-                "   ║ TIMESTAMP: {Timestamp,-47} ║\n" +
-                "   ╠════════════════════════════════════════════════════════════╣\n" +
-                "   ║ FULL MESSAGE:                                             ║\n" +
-                "   ║ {FullMessage,-58}║\n" +
-                "   ╚════════════════════════════════════════════════════════════╝",
-                to,
-                message.Length > 40 ? message.Substring(0, 40) + "..." : message,
-                $"{message.Length} chars",
-                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-                message.Replace("\n", "\n   ║ "));
+            TwilioClient.Init(opts.Twilio.AccountSid, opts.Twilio.AuthToken);
 
-            if (!_opts.Enabled)
-                {
-                _logger.LogInformation("   ⚠️  Notifications disabled - SMS NOT SENT (Dev Mode)");
-                return;
-                }
-
-            if (!_twilioConfigured)
-                {
-                _logger.LogWarning(
-                    "   ⚠️  Twilio not configured - SMS NOT SENT\n" +
-                    "   📌  Once Twilio is set up, SMS will be automatically sent to: {To}\n" +
-                    "   💡  Add Twilio credentials to appsettings.json under 'Notifications:Twilio'",
-                    to);
-                return;
-                }
-
-            //  when Twilio is configured
-            /*
-            TwilioClient.Init(_opts.Twilio.AccountSid, _opts.Twilio.AuthToken);
-            var twilioMessage = await MessageResource.CreateAsync(
+            var sent = await MessageResource.CreateAsync(
                 to: new PhoneNumber(to),
-                from: new PhoneNumber(_opts.Twilio.FromPhone),
-                body: message
-            );
+                from: new PhoneNumber(opts.Twilio.FromPhone),
+                body: message);
 
             _logger.LogInformation(
-                "✅ [SMS SENT VIA TWILIO]\n" +
-                "   To: {To}\n" +
-                "   Twilio SID: {Sid}\n" +
-                "   Status: {Status}",
-                to, twilioMessage.Sid, twilioMessage.Status);
-            */
-
-            await Task.CompletedTask;
+                "SMS sent. To={To} Sid={Sid} Status={Status} Body={Body}",
+                Pii.Phone(to), sent.Sid, sent.Status, Pii.Content(message));
+            }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            _logger.LogError("SMS to {To} timed out after {Seconds}s.", Pii.Phone(to), SendTimeout.TotalSeconds);
+            throw new TimeoutException($"Twilio send exceeded {SendTimeout.TotalSeconds}s.");
             }
         catch (Exception ex)
             {
-            _logger.LogError(ex,
-                "❌ [SMS SEND FAILED]\n" +
-                "   To: {To}\n" +
-                "   Message: {Message}\n" +
-                "   Error: {Error}",
-                to, message, ex.Message);
+            _logger.LogError(ex, "SMS to {To} failed.", Pii.Phone(to));
             throw;
             }
         }

@@ -14,11 +14,14 @@ public sealed class Appointment : Entity
     public Provider? Provider { get; private set; }
     public AppointmentType Type { get; private set; }
     public AppointmentStatus Status { get; private set; }
-    public DateRange When { get; private set; }
+    public DateRange When { get; private set; } = null!;
     public string? Notes { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? UpdatedAt { get; private set; }
     public List<FollowUp> FollowUps { get; private set; } = new();
+
+    /// <summary>Optimistic concurrency token; EF throws DbUpdateConcurrencyException on a lost update.</summary>
+    public byte[] RowVersion { get; private set; } = Array.Empty<byte>();
 
     private Appointment() { }
 

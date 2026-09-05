@@ -1,4 +1,5 @@
 ﻿using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Domain.Events;
 using Clinix.Domain.Interfaces;
 using Clinix.Infrastructure.Contacts;
@@ -13,6 +14,7 @@ public sealed class NotificationHandlers
     private readonly IFollowUpRepository _followUps;
     private readonly DbContactProvider _contacts;
     private readonly INotificationSender _sender;
+    private readonly IUnitOfWork _uow;
     private readonly ILogger<NotificationHandlers> _logger;
 
     public NotificationHandlers(
@@ -20,12 +22,14 @@ public sealed class NotificationHandlers
         IFollowUpRepository followUps,
         DbContactProvider contacts,
         INotificationSender sender,
+        IUnitOfWork uow,
         ILogger<NotificationHandlers> logger)
         {
         _appointments = appointments;
         _followUps = followUps;
         _contacts = contacts;
         _sender = sender;
+        _uow = uow;
         _logger = logger;
         }
 
@@ -356,6 +360,7 @@ public sealed class NotificationHandlers
             // ✅ MARK AS NOTIFIED to prevent duplicates
             followUp.MarkInitialNotificationSent();
             await _followUps.UpdateAsync(followUp, ct);
+            await _uow.CommitAsync(ct);
 
             _logger.LogInformation("✅ Follow-up #{FollowUpId} initial notification sent ONCE", evt.FollowUpId);
             }
