@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <!-- Same id as Clinix.Web, so "dotnet ef" finds the local connection string. -->
+    <UserSecretsId>2e50ca97-1757-4ca3-956d-df1421c84613</UserSecretsId>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Clinix.Application\Clinix.Application.csproj" />
     <ProjectReference Include="..\Clinix.Domain\Clinix.Domain.csproj" />

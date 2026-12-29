@@ -10,9 +10,6 @@ namespace Clinix.Infrastructure.Persistence;
 /// </summary>
 public class ClinixDbContextFactory : IDesignTimeDbContextFactory<ClinixDbContext>
     {
-    // Matches UserSecretsId in Clinix.Web.csproj, where the local connection string is kept.
-    private const string WebProjectSecretsId = "2e50ca97-1757-4ca3-956d-df1421c84613";
-
     public ClinixDbContext CreateDbContext(string[] args)
         {
         var environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") ?? "Development";
@@ -21,7 +18,7 @@ public class ClinixDbContextFactory : IDesignTimeDbContextFactory<ClinixDbContex
             .SetBasePath(Directory.GetCurrentDirectory())
             .AddJsonFile("appsettings.json", optional: true)
             .AddJsonFile($"appsettings.{environment}.json", optional: true)
-            .AddUserSecrets(WebProjectSecretsId, reloadOnChange: false)
+            .AddUserSecrets<ClinixDbContextFactory>(optional: true)
             .AddEnvironmentVariables()
             .Build();
 
