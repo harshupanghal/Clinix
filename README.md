@@ -1,6 +1,6 @@
 # Clinix — Hospital Management System
 
-A .NET 9 hospital management system covering patient registration, appointment scheduling, clinical follow-ups, and pharmacy inventory — built on a clean-architecture split with a transactional outbox driving asynchronous notifications.
+A .NET 10 hospital management system covering patient registration, appointment scheduling, clinical follow-ups, and pharmacy inventory — built on a clean-architecture split with a transactional outbox driving asynchronous notifications.
 
 Originally written during an internship, then hardened: the work since has focused on the things that decide whether a scheduling system is trustworthy — correctness under concurrency, reliable message delivery, and authorization that holds at the service boundary rather than in the UI.
 
@@ -10,7 +10,7 @@ Originally written during an internship, then hardened: the work since has focus
 
 **One provider, one slot — proven, not asserted.** Booking is a check-then-insert, which is a textbook race. Under load the original code let 19 of 30 concurrent overlapping bookings through: 18 double-bookings on a single doctor. It now holds at exactly one, verified by a test that spins up a real SQL Server database and fires 30–50 genuinely concurrent requests through separate DI scopes. See [Concurrency](#concurrency-how-double-booking-is-prevented).
 
-**A transactional outbox that is actually transactional.** The appointment row and the notification event it raises are written in one transaction, so a crash can never leave a booking with no notification. The relay claims work with a leased, atomic `UPDATE … OUTPUT`, so multiple worker instances never deliver the same message twice.
+**A transactional outbox that is actually transactional.** The appointment row and the notification event it raises are written in one transaction, so a crash can never leave a booking with no notification. The relay claims work with a leased, atomic `UPDATE … OUTPUT`, so multiple worker instances never work on the same message at once.
 
 **Failures are visible.** Messages that exhaust their retries are dead-lettered with the error that killed them, instead of being quietly marked as processed.
 
@@ -93,7 +93,7 @@ The index is filtered to the statuses that actually occupy a slot (`Pending`, `C
 
 ### The test that proves it
 
-[`DoubleBookingTests`](tests/Clinix.Tests.Integration/Scheduling/DoubleBookingTests.cs) runs against a throwaway LocalDB database with every migration applied. Each concurrent attempt gets its own DI scope — its own `DbContext`, its own transaction — so it has the same isolation two real HTTP requests would.
+[`DoubleBookingTests`](tests/Clinix.Tests.Integration/Scheduling/DoubleBookingTests.cs) runs against a throwaway SQL Server database with every migration applied. Each concurrent attempt gets its own DI scope — its own `DbContext`, its own transaction — so it has the same isolation two real HTTP requests would.
 
 The discriminating case is `Only_one_of_many_concurrent_overlapping_bookings_succeeds`: 30 bookings, each two hours long, each starting one minute after the last. Every start time differs, so the unique index cannot reject any of them. Only the range lock stands between that and 30 overlapping appointments on one doctor.
 
@@ -113,7 +113,7 @@ Domain events are captured into `OutboxMessages` by an EF `SaveChanges` intercep
 `OutboxProcessorWorker` then relays them:
 
 - **Claiming.** A single `UPDATE TOP (n) … OUTPUT INSERTED.*` with `ROWLOCK, READPAST, UPDLOCK` stamps a two-minute lease on a batch. Because it is one statement, two workers cannot claim overlapping sets, and `READPAST` means a busy row is skipped rather than blocked on. The relay scales horizontally.
-- **Crash recovery.** A worker that dies mid-send loses its lease when it expires, and the message returns to the pool. That makes delivery **at-least-once** — handlers must be idempotent, and that is a property to design for, not a bug to fix.
+- **Crash recovery.** A worker that dies mid-send loses its lease when it expires, and the message returns to the pool. That makes delivery **at-least-once**. Each message records which emails and texts have already gone out, so a retry sends only what is missing; the remaining gap is a crash between a send and the commit that records it.
 - **Backoff.** Failures retry with exponential backoff plus jitter (`15s × 2^n`, capped at an hour), so a downstream outage does not produce a thundering herd on recovery.
 - **Dead-lettering.** After five attempts a message is stamped with `DeadLetteredAtUtc` and `LastError` rather than marked processed. Nothing is lost silently.
 - **Per-message commit.** A failure late in a batch cannot cause already-delivered messages to be re-sent on the next tick.
@@ -124,47 +124,53 @@ Both workers run as `IHostedService`, so they receive a real shutdown signal and
 
 ## Security
 
-- **Fail-closed authorization.** `Components/Pages/_Imports.razor` applies `[Authorize]` to every routable page; public pages opt out explicitly with `[AllowAnonymous]`. A page that simply forgets an attribute is no longer reachable by anyone.
-- **No secrets in the repository.** All credentials come from User Secrets locally and environment variables in deployment. See [`appsettings.Example.json`](Clinix.Web/appsettings.Example.json). CI runs Gitleaks on every push.
-- **PII stays out of logs.** [`Pii`](Clinix.Application/Common/Pii.cs) masks emails and phone numbers and reduces message bodies to a length before anything reaches a log sink. Logs outlive the intentions of whoever wrote them.
-- **Hardened cookies and headers.** Auth cookies are `Secure` + `HttpOnly` + `SameSite=Strict`; responses carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Permissions-Policy`.
-- **Login rate limiting.** A fixed-window limiter blunts credential stuffing against the phone-number login.
-- **Zero known-vulnerable dependencies.** `NuGetAudit` runs in `all` mode, so transitive CVEs fail the build rather than hiding behind a direct reference.
+- **Authorization at the service boundary.** [`AccessGuard`](Clinix.Application/Security/AccessGuard.cs) decides who may act on a given record inside the application services, so a page that forgets a check still cannot leak or change someone else's data. Pages also fail closed: `Components/Pages/_Imports.razor` applies `[Authorize]` to every routable page, and public pages opt out.
+- **Sessions that can be revoked.** Deactivating a user or changing a password rotates a security stamp, which ends that person's sessions: the next request at the latest 30 seconds later, and an open page within about a minute.
+- **Guess resistance.** Five wrong passwords lock an account for 15 minutes, and sign-in and sign-up are limited to 20 attempts a minute per client address.
+- **A strict content security policy.** Scripts load only from this site and no page has inline script. Responses also carry HSTS, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`. Cookies are `Secure`, `HttpOnly` and `SameSite=Strict`.
+- **Secrets stay out of the repository.** They come from User Secrets locally and environment variables when deployed. CI runs Gitleaks on every push.
+- **PII stays out of logs.** [`Pii`](Clinix.Application/Common/Pii.cs) masks emails and phone numbers, and symptom searches are never logged.
+- **Vulnerable packages fail the build.** `NuGetAudit` covers transitive packages, and Release builds treat its warnings as errors.
 
 ---
 
 ## Getting started
 
-**Requirements:** .NET 9 SDK and SQL Server LocalDB (ships with Visual Studio; also available standalone).
+### With Docker
+
+This runs the whole stack, including the database and HTTPS. Copy the settings file and fill in the blank values; each one is explained in it. Set `DEMO_DATA=true` for sample data.
 
 ```bash
-git clone <your-fork-url>
-cd Clinix
-dotnet restore
+cp .env.example .env
 ```
-
-Seeding refuses to run without configured passwords — it will not fall back to well-known defaults:
 
 ```bash
-cd Clinix.Web
-dotnet user-secrets set "SeedAdmin:Password" "<a-strong-password>"
-dotnet user-secrets set "Seeding:DefaultUserPassword" "<another-strong-password>"
-cd ..
+docker compose up -d --build
 ```
 
-Apply migrations and run:
+Open `https://localhost`. The certificate is self-signed for `localhost`, so the browser warns once. To put it on a server, see the [deployment guide](docs/DEPLOYMENT.md).
+
+### With the .NET SDK
+
+You need the .NET 10 SDK and a SQL Server you can reach. Settings with secrets go into User Secrets, never into `appsettings.json`:
 
 ```bash
-dotnet ef database update --project Clinix.Infrastructure --startup-project Clinix.Web
+dotnet user-secrets --project Clinix.Web set "ConnectionStrings:ClinixConnection" "Server=localhost,1433;Database=ClinixDb;User Id=sa;Password=<password>;TrustServerCertificate=True"
 ```
+
+```bash
+dotnet user-secrets --project Clinix.Web set "SeedAdmin:Password" "<a-strong-password>"
+```
+
+For sample data, also set `Seeding:Enabled` to `true` and `Seeding:DefaultUserPassword`. Then:
 
 ```bash
 dotnet run --project Clinix.Web
 ```
 
-Sign in with `admin@clinix.local` and the admin password you set. Demo doctors, patients, and staff are seeded with `Seeding:DefaultUserPassword`; they log in by phone number (see [`DataSeeder.cs`](Clinix.Infrastructure/Data/DataSeeder.cs)).
+The database is created and migrated on start. Sign in at `https://localhost:7023` with the administrator's phone number (`SeedAdmin:Phone`, `9876543210` unless you change it). The phone numbers of the sample accounts are in [`DataSeeder.cs`](Clinix.Infrastructure/Data/DataSeeder.cs).
 
-Notifications are disabled by default. To enable them, set `Notifications:Enabled` plus SMTP and/or Twilio credentials — the keys are listed in `appsettings.Example.json`.
+Cookies are HTTPS-only, so the site does not work over plain HTTP. If the browser rejects the development certificate, run `dotnet dev-certs https --trust`.
 
 ### Tests
 
@@ -172,11 +178,7 @@ Notifications are disabled by default. To enable them, set `Notifications:Enable
 dotnet test
 ```
 
-Unit tests need nothing. Integration tests need LocalDB — each run creates a uniquely named database, migrates it, and drops it afterwards. Without LocalDB they skip rather than fail.
-
-```bash
-dotnet test --filter "FullyQualifiedName~DoubleBookingTests"
-```
+Unit tests need nothing. Integration tests start the real application against a throwaway database on the server in `CLINIX_TEST_SQL`, a connection string without a database name; without it they try LocalDB. If there is no server they skip, except in CI, where that is a failure.
 
 ---
 
@@ -188,8 +190,9 @@ dotnet test --filter "FullyQualifiedName~DoubleBookingTests"
 | `Clinix.Application` | Use-case services, DTOs, FluentValidation validators, repository and `IUnitOfWork` interfaces, PII masking. |
 | `Clinix.Infrastructure` | EF Core `DbContext` and migrations, repositories, outbox relay, reminder worker, SMTP/Twilio senders. |
 | `Clinix.Web` | Blazor Server components, authentication, DI composition. |
-| `tests/Clinix.Tests.Unit` | Domain invariants — appointment and follow-up state machines, `DateRange` boundaries. |
-| `tests/Clinix.Tests.Integration` | EF model validation and the concurrency suite against a real database. |
+| `tests/Clinix.Tests.Unit` | Domain invariants and input rules: appointment and follow-up state machines, `DateRange`, passwords, phone numbers, working hours. |
+| `tests/Clinix.Tests.Integration` | The running application against a real database: concurrency, access control, sign-in, outbox retries, and clicking through the pages. |
+| `deploy`, `Dockerfile`, `docker-compose.yml` | Container image and single-server deployment. |
 
 ---
 
@@ -201,7 +204,7 @@ dotnet test --filter "FullyQualifiedName~DoubleBookingTests"
 
 **Why the conflict read uses raw ADO.NET.** A lock hint has no LINQ equivalent, and EF's result buffering under a retrying execution strategy does not cooperate with `FromSqlRaw` here. Issuing the command on EF's own connection and transaction keeps the lock semantics exact and obvious.
 
-**Why at-least-once and not exactly-once.** Exactly-once delivery across a database and an SMTP server is not achievable without distributed transactions nobody wants. At-least-once with idempotent handlers is the honest design; the leasing and dead-lettering exist to make its failure modes visible.
+**Why at-least-once and not exactly-once.** Exactly-once delivery across a database and an SMTP server is not achievable without distributed transactions nobody wants. At-least-once, with a record of what was sent, is the honest design; the leasing and dead-lettering exist to make its failure modes visible.
 
 **Why `AsyncLocal` and not `[ThreadStatic]`.** The domain-event interceptor guards against re-entrancy. An async `SaveChanges` can resume on a different thread-pool thread, so a `[ThreadStatic]` flag can leak or fail to apply. `AsyncLocal` follows the logical call, which is what the guard actually means.
 
@@ -214,10 +217,8 @@ Honest list. These are known, not overlooked.
 - **Partial-overlap exclusion is application-level only.** Moving to PostgreSQL would allow `EXCLUDE USING gist (provider_id WITH =, tstzrange(start_at, end_at) WITH &&)` and make overlapping appointments impossible at the storage layer.
 - **Workers are hosted in the web process.** They should be a separately deployable worker service, so notification throughput scales independently of UI traffic.
 - **The outbox is polled, not pushed.** A broker (RabbitMQ) would cut the up-to-10-second notification latency and remove steady-state polling.
-- **No distributed lock on the reminder scan.** Multiple replicas would each scan for due follow-ups. A Redis lease or a shard key is needed before running more than one instance.
-- **Notification handlers are not yet idempotent.** Delivery is at-least-once, so a `ProcessedMessages` table keyed by message id and handler is required to make redelivery safe.
-- **Authorization still lives partly in components.** Route-level `[Authorize]` and per-page ownership checks are in place, but the rules should move behind the application services so a future REST API inherits them.
 - **Roles are a string column.** A real `Role`/`Permission`/`UserRole` model with resource-based handlers is needed for anything beyond the current five fixed roles.
 - **No audit trail.** A healthcare system needs an immutable record of who read or changed which patient record.
-- **No containerization or observability.** Docker Compose, structured logging with correlation IDs, health checks, and OpenTelemetry tracing across the outbox boundary are the next infrastructure step.
-- **Runtime target.** The solution targets `net9.0`; `Directory.Build.props` sets `RollForward=Major` so it runs on a newer installed runtime. Aligning the target framework with the deployed runtime is cleaner.
+- **Data-protection keys are stored unencrypted in the database.** Anyone who can read the database could forge a session, so access to it has to stay restricted.
+- **One instance.** Blazor Server keeps each session in the memory of one process. Several replicas would need sticky sessions, and rate limits are counted per instance.
+- **No metrics or tracing.** There are health checks and JSON logs, but no OpenTelemetry yet.
