@@ -1,12 +1,15 @@
-﻿@page "/admin/symptom-mapping"
+@page "/admin/symptom-mapping"
 @attribute [Authorize(Roles = "Admin")]
 @rendermode InteractiveServer
-@using Clinix.Domain.Interfaces
-@using Clinix.Domain.Entities
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
 @using Clinix.Web.Services
-@inject IProviderRepository ProviderRepo
+@inject IProviderAppService ProviderService
 @inject ICurrentUserService CurrentUser
 @inject NavigationManager Navigation
+@inject ILogger<SymptomMapping> Logger
+
+<PageTitle>Symptom mapping – Clinix</PageTitle>
 
 <div class="symptom-mapping-page">
  
@@ -20,12 +23,6 @@
             </h1>
             <p class="page-subtitle">Configure keyword mappings for intelligent doctor recommendations</p>
         </div>
-        <a href="/admin/dashboard" class="btn btn-secondary">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-                <path fill-rule="evenodd" d="M15 8a.5.5 0 0 0-.5-.5H2.707l3.147-3.146a.5.5 0 1 0-.708-.708l-4 4a.5.5 0 0 0 0 .708l4 4a.5.5 0 0 0 .708-.708L2.707 8.5H14.5A.5.5 0 0 0 15 8z"/>
-            </svg>
-            Back to Dashboard
-        </a>
     </div>
 
     @if (!_authorized)
@@ -604,7 +601,7 @@
 </style>
 
 @code {
-    private List<Provider>? Providers;
+    private List<ProviderDto>? Providers;
     private long? EditingId;
     private string EditTags = "";
     private string? Success;
@@ -612,7 +609,7 @@
     private bool _saving;
 
     private bool _authorized;
-    private CurrentUserInfo _userInfo = new(false, "", "", "");
+    private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
 
     protected override async Task OnInitializedAsync()
     {
@@ -638,16 +635,16 @@
     {
         try
         {
-            Providers = await ProviderRepo.SearchAsync(new[] { "" });
+            Providers = await ProviderService.GetAllAsync();
         }
         catch (Exception ex)
         {
-            Error = $"Failed to load providers: {ex.Message}";
-            Providers = new List<Provider>();
+            Error = UserMessage.For(ex, Logger);
+            Providers = new List<ProviderDto>();
         }
     }
 
-    private void StartEdit(Provider p)
+    private void StartEdit(ProviderDto p)
     {
         EditingId = p.Id;
         EditTags = p.Tags ?? "";
@@ -671,23 +668,13 @@
 
         try
         {
-            var p = await ProviderRepo.GetByIdAsync(providerId);
-            if (p is null)
+            if (!await ProviderService.UpdateTagsAsync(providerId, EditTags))
             {
                 Error = "Provider not found.";
                 return;
             }
 
-            var cleanedTags = string.Join(",", 
-                EditTags.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                        .Select(t => t.Trim().ToLowerInvariant())
-                        .Where(t => !string.IsNullOrWhiteSpace(t))
-                        .Distinct());
-
-            p.UpdateTags(cleanedTags);
-            await ProviderRepo.UpdateAsync(p);
-            
-            Success = $"Symptom tags updated successfully for {p.Name}.";
+            Success = "Symptom tags updated.";
             EditingId = null;
             EditTags = "";
             
@@ -695,7 +682,7 @@
         }
         catch (Exception ex)
         {
-            Error = $"Error saving tags: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
         }
         finally
         {

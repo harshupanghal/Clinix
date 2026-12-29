@@ -1,4 +1,4 @@
-﻿namespace Clinix.Application.Interfaces;
+namespace Clinix.Application.Interfaces;
 
 using Clinix.Application.Dtos;
 using Clinix.Application.DTOs;
@@ -28,6 +28,8 @@ public interface IProviderAppService
     Task<List<ProviderDto>> RecommendAsync(ProviderRecommendationRequest request, CancellationToken ct = default);
     Task<List<(DateTimeOffset Start, DateTimeOffset End)>> GetAvailableSlotsAsync(AvailableSlotsRequest request, CancellationToken ct = default);
     Task<ProviderDto?> GetByIdAsync(long id, CancellationToken ct = default);
+    Task<List<ProviderDto>> GetAllAsync(CancellationToken ct = default);
+    Task<bool> UpdateTagsAsync(long providerId, string tags, CancellationToken ct = default);
     Task<bool> UpdateWorkingHoursAsync(UpdateProviderWorkingHoursRequest request, CancellationToken ct = default);
     }
 
@@ -35,6 +37,7 @@ public interface IDoctorActionsAppService
     {
     Task<bool> ApproveAsync(long appointmentId, CancellationToken ct = default);
     Task<bool> RejectAsync(long appointmentId, string? reason = null, CancellationToken ct = default);
+    Task<bool> MarkNoShowAsync(long appointmentId, CancellationToken ct = default);
     Task<bool> DelayCascadeAsync(long appointmentId, TimeSpan delay, CancellationToken ct = default);
     }
 
@@ -42,14 +45,6 @@ public interface INotificationSender
     {
     Task SendEmailAsync(string to, string subject, string body, CancellationToken ct = default);
     Task SendSmsAsync(string to, string message, CancellationToken ct = default);
-    }
-
-public interface IContactProvider
-    {
-    Task<(string? Email, string? Phone)> GetPatientContactAsync(long patientId, CancellationToken ct = default);
-    Task<(string? Email, string? Phone)> GetDoctorContactAsync(long doctorId, CancellationToken ct = default);
-    Task<string> GetProviderNameAsync(long providerId, CancellationToken ct = default);
-    Task<string> GetPatientNameAsync(long patientId, CancellationToken ct = default);
     }
 
 public interface IAdminScheduleAppService
@@ -64,12 +59,3 @@ public interface IAdminScheduleAppService
 
     Task<List<string>> GetAllSpecialtiesAsync(CancellationToken ct = default);
     }
-
-
-//public record AdminScheduleStatsDto(
-//    int TotalAppointments,
-//    int PendingApprovals,
-//    int AvailableSlots,
-//    decimal AvgUtilizationPercent,
-//    int NoShowsToday
-//);

@@ -1,4 +1,4 @@
-﻿using Clinix.Domain.Entities.Inventory;
+using Clinix.Domain.Entities.Inventory;
 
 namespace Clinix.Application.Interfaces.Functionalities;
 
@@ -9,8 +9,8 @@ public interface IInventoryService
     Task<IEnumerable<InventoryItem>> GetInventoryAsync();
     Task<InventoryItem?> GetItemByIdAsync(int itemId);
 
-    Task<InventoryTransaction> StockInAsync(int itemId, int quantity, string user, string? description = null);
-    Task<InventoryTransaction> StockOutAsync(int itemId, int quantity, string user, string? description = null);
+    Task<InventoryTransaction> StockInAsync(int itemId, int quantity, string? description = null);
+    Task<InventoryTransaction> StockOutAsync(int itemId, int quantity, string? description = null);
     Task DeleteItemAsync(int itemId);
     }
 

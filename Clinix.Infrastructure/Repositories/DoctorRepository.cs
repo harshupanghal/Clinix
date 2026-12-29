@@ -1,39 +1,22 @@
-﻿using Clinix.Application.Interfaces.UserRepo;
+using Clinix.Application.Interfaces.UserRepo;
 using Clinix.Domain.Entities.ApplicationUsers;
 using Clinix.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Clinix.Infrastructure.Repositories;
 
 public class DoctorRepository : IDoctorRepository
     {
     private readonly ClinixDbContext _db;
-    private readonly ILogger<DoctorRepository> _logger;
 
-    public DoctorRepository(ClinixDbContext db, ILogger<DoctorRepository> logger)
-        {
-        _db = db;
-        _logger = logger;
-        }
+    public DoctorRepository(ClinixDbContext db) => _db = db;
 
-    public async Task<int> CountAsync(CancellationToken ct = default)
-        {
-        _logger.LogTrace("Counting all Doctor records.");
-        return await _db.Doctors.CountAsync(ct);
-        }
     public async Task AddAsync(Doctor doctor, CancellationToken ct = default)
         {
         if (doctor == null) throw new ArgumentNullException(nameof(doctor));
         await _db.Doctors.AddAsync(doctor, ct);
         }
 
-    public async Task DeleteAsync(long userId, CancellationToken ct = default)
-        {
-        var doc = await _db.Doctors.FirstOrDefaultAsync(d => d.UserId == userId, ct);
-        if (doc == null) throw new KeyNotFoundException($"Doctor for userId {userId} not found.");
-        _db.Doctors.Remove(doc);
-        }
     public async Task<List<Doctor>> GetByProviderIdAsync(long providerId, CancellationToken ct = default)
         {
         return await _db.Doctors

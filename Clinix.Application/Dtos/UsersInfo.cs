@@ -1,4 +1,4 @@
-﻿namespace Clinix.Application.Dtos.UserManagement;
+namespace Clinix.Application.Dtos.UserManagement;
 
 /// <summary>
 /// DTO for displaying user in admin list with related entity info
@@ -17,7 +17,8 @@ public sealed record UserListDto(
     string? Department,       // For Staff
     string? Position,         // For Staff
     string? BloodGroup,       // For Patient
-    bool? IsActive            // For Doctor/Patient/Staff
+    bool? IsActive,           // For Doctor/Patient/Staff
+    bool IsDeleted
 );
 
 public sealed record UserStatsDto(
@@ -62,14 +63,16 @@ public sealed record DoctorDetailDto(
     string? LicenseNumber,
     int? ExperienceYears,
     decimal? ConsultationFee,
-    bool IsOnDuty
+    bool IsOnDuty,
+    long ProviderId
 );
 
 public sealed record PatientDetailDto(
     string? MedicalRecordNumber,
     string? BloodGroup,
     string? Gender,
-    DateTime? DateOfBirth
+    DateTime? DateOfBirth,
+    long PatientId
 );
 
 public sealed record StaffDetailDto(

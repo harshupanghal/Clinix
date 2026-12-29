@@ -1,12 +1,16 @@
-﻿@page "/user-details/{userId:long}"
+@page "/user-details/{userId:long}"
 @attribute [Authorize(Roles = "Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.Dtos.UserManagement
+@using Clinix.Application.Common
 @using Clinix.Application.Interfaces
+@using Clinix.Application.Services
 @using Clinix.Application.Interfaces.UserRepo
 @inject IUserManagementService UserManagementService
+@inject IAccountService Accounts
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject ILogger<UserDetails> Logger
 
 <PageTitle>User Details</PageTitle>
 
@@ -61,7 +65,7 @@
                     @if (!userDetail.IsDeleted)
                     {
                         <button class="btn btn-danger" @onclick="() => showDeleteModal = true">
-                            <i class="bi bi-trash"></i> Delete User
+                            <i class="bi bi-trash"></i> Deactivate
                         </button>
                     }
                     else
@@ -73,6 +77,15 @@
                 }
             </div>
         </div>
+
+        @if (actionError is not null)
+        {
+            <div class="alert alert-danger" role="alert">@actionError</div>
+        }
+        @if (actionDone is not null)
+        {
+            <div class="alert alert-success" role="status">@actionDone</div>
+        }
 
         <!-- Main Profile Card -->
         <div class="row g-4">
@@ -94,7 +107,11 @@
 
                         <!-- Status Badges -->
                         <div class="d-flex justify-content-center gap-2 mb-4">
-                            @if (userDetail.IsProfileCompleted)
+                            @if (userDetail.PatientInfo is null)
+                            {
+                                @* Only patients have a profile to complete. *@
+                            }
+                            else if (userDetail.IsProfileCompleted)
                             {
                                 <span class="badge bg-light text-success border border-success">
                                     <i class="bi bi-check-circle-fill"></i> Profile Complete
@@ -110,7 +127,7 @@
                             @if (userDetail.IsDeleted)
                             {
                                 <span class="badge bg-light text-danger border border-danger">
-                                    <i class="bi bi-x-circle-fill"></i> Deleted
+                                    <i class="bi bi-x-circle-fill"></i> Deactivated
                                 </span>
                             }
                         </div>
@@ -429,32 +446,31 @@
                                 <i class="bi bi-pencil-square me-2"></i>
                                 Edit User Information
                             </button>
-                            @if (userDetail.Role == "Doctor")
+                            @if (userDetail.DoctorInfo is not null)
                             {
                                 <button class="btn btn-outline-info" @onclick="ViewSchedule">
                                     <i class="bi bi-calendar-week me-2"></i>
                                     View Doctor Schedule
                                 </button>
-                                @* <button class="btn btn-outline-success" @onclick="ViewAppointments">
-                                    <i class="bi bi-clipboard-check me-2"></i>
-                                    View Appointments
-                                </button> *@
                             }
-                            @if (userDetail.Role == "Patient")
+                            @if (userDetail.PatientInfo is not null)
                             {
                                 <button class="btn btn-outline-success" @onclick="ViewAppointments">
                                     <i class="bi bi-clipboard-check me-2"></i>
                                     View Appointment History
                                 </button>
                             }
-                            @* @if (!userDetail.IsProfileCompleted)
-                            {
-                                <button class="btn btn-outline-warning">
-                                    <i class="bi bi-exclamation-triangle me-2"></i>
-                                    Complete Profile
-                                </button>
-                            } *@
                         </div>
+                        @if (!userDetail.IsDeleted)
+                        {
+                            <hr />
+                            <label for="reset-password" class="form-label">Reset password</label>
+                            <div class="d-flex gap-2">
+                                <input id="reset-password" type="password" autocomplete="new-password" class="form-control" @bind="newPassword" />
+                                <button class="btn btn-outline-danger" @onclick="ResetPassword">Reset</button>
+                            </div>
+                            <div class="form-text">@PasswordPolicy.Description</div>
+                        }
                     </div>
                 </div>
             </div>
@@ -470,18 +486,18 @@
             <div class="modal-content border-0 shadow">
                 <div class="modal-header border-0 pb-0">
                     <h5 class="modal-title text-danger">
-                        <i class="bi bi-exclamation-triangle"></i> Confirm Delete
+                        <i class="bi bi-exclamation-triangle"></i> Deactivate this user?
                     </h5>
                     <button type="button" class="btn-close" @onclick="() => showDeleteModal = false"></button>
                 </div>
                 <div class="modal-body">
-                    <p>Are you sure you want to delete <strong>@userDetail.FullName</strong>?</p>
-                    <p class="text-muted small mb-0">This action will soft-delete the user and can be reversed later.</p>
+                    <p>Are you sure you want to deactivate <strong>@userDetail.FullName</strong>?</p>
+                    <p class="text-muted small mb-0">They are signed out and can no longer sign in. Their records are kept, and you can reactivate them later.</p>
                 </div>
                 <div class="modal-footer border-0">
                     <button type="button" class="btn btn-secondary" @onclick="() => showDeleteModal = false">Cancel</button>
                     <button type="button" class="btn btn-danger" @onclick="DeleteUser">
-                        <i class="bi bi-trash"></i> Delete User
+                        <i class="bi bi-trash"></i> Deactivate
                     </button>
                 </div>
             </div>
@@ -598,6 +614,9 @@
     private bool isLoading = true;
     private string? errorMessage = null;
     private bool showDeleteModal = false;
+    private string? actionError;
+    private string? actionDone;
+    private string newPassword = "";
 
     protected override async Task OnInitializedAsync()
     {
@@ -615,7 +634,7 @@
         }
         catch (Exception ex)
         {
-            errorMessage = $"Failed to load user details: {ex.Message}";
+            errorMessage = UserMessage.For(ex, Logger);
         }
         finally
         {
@@ -637,7 +656,7 @@
     {
         if (userDetail == null) return;
 
-        var result = await UserManagementService.DeleteUserAsync(UserId, "Admin");
+        var result = await UserManagementService.DeleteUserAsync(UserId);
         
         if (result.IsSuccess)
         {
@@ -646,13 +665,15 @@
         }
         else
         {
-            errorMessage = result.Error;
+            // Shown above the details, which stay on screen.
+            actionError = result.Error;
+            showDeleteModal = false;
         }
     }
 
     private async Task ReactivateUser()
     {
-        var result = await UserManagementService.ReactivateUserAsync(UserId, "Admin");
+        var result = await UserManagementService.ReactivateUserAsync(UserId);
         
         if (result.IsSuccess)
         {
@@ -660,20 +681,39 @@
         }
         else
         {
-            errorMessage = result.Error;
+            // Shown above the details, which stay on screen.
+            actionError = result.Error;
+            showDeleteModal = false;
         }
     }
 
     private void ViewSchedule()
-    {
-        // TODO: Navigate to doctor schedule
-        Navigation.NavigateTo($"/appointments/provider/{UserId}");
-    }
+        => Navigation.NavigateTo($"/appointments/provider/{userDetail!.DoctorInfo!.ProviderId}");
 
     private void ViewAppointments()
+        => Navigation.NavigateTo($"/appointments/patient/{userDetail!.PatientInfo!.PatientId}");
+
+    private async Task ResetPassword()
     {
-        // TODO: Navigate to appointments
-        Navigation.NavigateTo($"/appointments/{UserId}");
+        actionError = actionDone = null;
+
+        try
+        {
+            var result = await Accounts.ResetPasswordAsync(UserId, newPassword);
+            if (result.IsSuccess)
+            {
+                actionDone = "Password reset. The user has been signed out everywhere. Give them the new password in person.";
+                newPassword = "";
+            }
+            else
+            {
+                actionError = result.Error;
+            }
+        }
+        catch (Exception ex)
+        {
+            actionError = UserMessage.For(ex, Logger);
+        }
     }
 
     private string GetInitials(string fullName)

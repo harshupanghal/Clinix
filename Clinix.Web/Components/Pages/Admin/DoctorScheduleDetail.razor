@@ -1,4 +1,4 @@
-﻿@page "/admin/doctor-schedule/{ProviderId:long}"
+@page "/admin/doctor-schedule/{ProviderId:long}"
 @attribute [Authorize(Roles = "Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
@@ -7,6 +7,7 @@
 @inject IAdminScheduleAppService AdminScheduleService
 @inject IProviderAppService ProviderService
 @inject NavigationManager Navigation
+@inject ILogger<DoctorScheduleDetail> Logger
 
 <PageTitle>Doctor Schedule - @doctorName</PageTitle>
 
@@ -16,7 +17,7 @@
             <button class="btn btn-outline-secondary mb-2" @onclick="GoBack">
                 <i class="bi bi-arrow-left"></i> Back to Master Schedule
             </button>
-            <h3>@doctorName Schedule</h3>
+            <h1 class="h3">@doctorName</h1>
             <p class="text-muted">@specialty</p>
         </div>
     </div>
@@ -41,7 +42,7 @@
             <div class="col-md-4">
                 <div class="card">
                     <div class="card-body">
-                        <h6>This Week</h6>
+                        <h6>Next 7 Days</h6>
                         <h3>@weekAppointments</h3>
                     </div>
                 </div>
@@ -79,9 +80,14 @@
             </div>
         </div>
 
-        @if (scheduleData.Count == 0)
+        @if (errorMessage is not null)
         {
-            <div class="alert alert-info">No appointments found for this period.</div>
+            <div class="alert alert-danger">@errorMessage</div>
+        }
+
+        @if (!scheduleData.Any(d => d.IsWorkingDay))
+        {
+            <div class="alert alert-info">The doctor is not working in this period.</div>
         }
         else
         {
@@ -145,6 +151,11 @@
     [Parameter]
     public long ProviderId { get; set; }
 
+    /// <summary>Set when opened from a day in the master schedule.</summary>
+    [SupplyParameterFromQuery]
+    private string? Date { get; set; }
+
+    private string? errorMessage;
     private List<DoctorDayViewDto> scheduleData = new();
     private string doctorName = "";
     private string specialty = "";
@@ -159,6 +170,9 @@
 
     protected override async Task OnInitializedAsync()
     {
+        if (DateTime.TryParseExact(Date, "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var day))
+            startDate = endDate = day;
+
         await LoadDoctorInfo();
         await LoadSchedule();
     }
@@ -176,13 +190,14 @@
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error loading doctor info: {ex.Message}");
+            errorMessage = UserMessage.For(ex, Logger);
         }
     }
 
     private async Task LoadSchedule()
     {
         isLoading = true;
+        errorMessage = null;
 
         try
         {
@@ -208,7 +223,7 @@
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error loading schedule: {ex.Message}");
+            errorMessage = UserMessage.For(ex, Logger);
         }
         finally
         {

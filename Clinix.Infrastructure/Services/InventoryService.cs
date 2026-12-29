@@ -1,3 +1,5 @@
+using Clinix.Application.Security;
+using Clinix.Application.Services;
 using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Domain.Entities.Inventory;
 using Clinix.Infrastructure.Persistence;
@@ -14,14 +16,20 @@ public sealed class InsufficientStockException : Exception
 public class InventoryService : IInventoryService
     {
     private readonly ClinixDbContext _db;
+    private readonly AccessGuard _guard;
 
-    public InventoryService(ClinixDbContext db)
+    public InventoryService(ClinixDbContext db, AccessGuard guard)
         {
         _db = db;
+        _guard = guard;
         }
 
     public async Task<InventoryItem> AddItemAsync(InventoryItem item)
         {
+        await RequirePharmacyAsync();
+        Validate(item);
+        if (item.CurrentStock < 0) throw new BusinessRuleException("Opening stock cannot be negative.");
+
         _db.InventoryItems.Add(item);
         await _db.SaveChangesAsync();
         return item;
@@ -29,6 +37,9 @@ public class InventoryService : IInventoryService
 
     public async Task<InventoryItem> UpdateItemAsync(InventoryItem item)
         {
+        await RequirePharmacyAsync();
+        Validate(item);
+
         var existing = await _db.InventoryItems.FindAsync(item.Id)
             ?? throw new KeyNotFoundException($"Inventory item {item.Id} not found.");
 
@@ -45,16 +56,22 @@ public class InventoryService : IInventoryService
         }
 
     public async Task<IEnumerable<InventoryItem>> GetInventoryAsync()
-        => await _db.InventoryItems.AsNoTracking().OrderBy(i => i.Name).ToListAsync();
+        {
+        await _guard.RequireAnyRoleAsync(default, Roles.Admin, Roles.Staff);
+        return await _db.InventoryItems.AsNoTracking().OrderBy(i => i.Name).ToListAsync();
+        }
 
-    public Task<InventoryItem?> GetItemByIdAsync(int itemId)
-        => _db.InventoryItems.FirstOrDefaultAsync(i => i.Id == itemId);
+    public async Task<InventoryItem?> GetItemByIdAsync(int itemId)
+        {
+        await RequirePharmacyAsync();
+        return await _db.InventoryItems.AsNoTracking().FirstOrDefaultAsync(i => i.Id == itemId);
+        }
 
-    public Task<InventoryTransaction> StockInAsync(int itemId, int quantity, string user, string? description = null)
-        => MoveStockAsync(itemId, quantity, "IN", user, description);
+    public Task<InventoryTransaction> StockInAsync(int itemId, int quantity, string? description = null)
+        => MoveStockAsync(itemId, quantity, isInbound: true, description);
 
-    public Task<InventoryTransaction> StockOutAsync(int itemId, int quantity, string user, string? description = null)
-        => MoveStockAsync(itemId, -quantity, "OUT", user, description);
+    public Task<InventoryTransaction> StockOutAsync(int itemId, int quantity, string? description = null)
+        => MoveStockAsync(itemId, quantity, isInbound: false, description);
 
     /// <summary>
     /// Applies a stock movement and records the ledger entry atomically.
@@ -67,10 +84,15 @@ public class InventoryService : IInventoryService
     /// negative balance.
     /// </summary>
     private async Task<InventoryTransaction> MoveStockAsync(
-        int itemId, int delta, string transactionType, string user, string? description)
+        int itemId, int quantity, bool isInbound, string? description)
         {
-        if (delta == 0)
-            throw new ArgumentException("Quantity must be non-zero.", nameof(delta));
+        // The direction comes from the method called, never from the sign. A
+        // negative "stock out" would otherwise add stock under an OUT entry.
+        if (quantity <= 0)
+            throw new BusinessRuleException("Quantity must be at least 1.");
+
+        var actor = await RequirePharmacyAsync();
+        var delta = isInbound ? quantity : -quantity;
 
         var strategy = _db.Database.CreateExecutionStrategy();
 
@@ -99,17 +121,17 @@ public class InventoryService : IInventoryService
 
                 throw exists
                     ? new InsufficientStockException(
-                        $"Insufficient stock for item {itemId}: {-delta} requested.")
+                        "There is not enough stock for that quantity.")
                     : new KeyNotFoundException($"Inventory item {itemId} not found.");
                 }
 
             var transaction = new InventoryTransaction
                 {
                 InventoryItemId = itemId,
-                TransactionType = transactionType,
-                Quantity = Math.Abs(delta),
+                TransactionType = isInbound ? "IN" : "OUT",
+                Quantity = quantity,
                 Description = description,
-                CreatedBy = user
+                CreatedBy = actor.Name
                 };
 
             _db.InventoryTransactions.Add(transaction);
@@ -122,10 +144,25 @@ public class InventoryService : IInventoryService
 
     public async Task DeleteItemAsync(int itemId)
         {
+        await RequirePharmacyAsync();
+
+        // The ledger must outlive the item, so an item with history stays.
+        if (await _db.InventoryTransactions.AnyAsync(t => t.InventoryItemId == itemId))
+            throw new BusinessRuleException("This item has stock movements on record, so it cannot be deleted.");
+
         var item = await _db.InventoryItems.FindAsync(itemId)
             ?? throw new KeyNotFoundException($"Inventory item {itemId} not found.");
 
         _db.InventoryItems.Remove(item);
         await _db.SaveChangesAsync();
+        }
+
+    private Task<Actor> RequirePharmacyAsync()
+        => _guard.RequireAnyRoleAsync(default, Roles.Admin, Roles.Chemist);
+
+    private static void Validate(InventoryItem item)
+        {
+        if (string.IsNullOrWhiteSpace(item.Name)) throw new BusinessRuleException("Item name is required.");
+        if (item.MinStock < 0) throw new BusinessRuleException("Minimum stock cannot be negative.");
         }
     }

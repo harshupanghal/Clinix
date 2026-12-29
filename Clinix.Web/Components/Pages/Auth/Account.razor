@@ -1,0 +1,92 @@
+@page "/account"
+@rendermode InteractiveServer
+@using Clinix.Application.Common
+@using Clinix.Application.Services
+@inject IAccountService Accounts
+@inject ICurrentUserService CurrentUser
+@inject NavigationManager Navigation
+@inject ILogger<Account> Logger
+
+<PageTitle>Your account – Clinix</PageTitle>
+
+<div class="container-fluid py-3" style="max-width: 560px;">
+    <h1 class="h3 mb-1">Your account</h1>
+    <p class="text-secondary mb-4">Signed in as @_name</p>
+
+    <div class="card">
+        <div class="card-body">
+            <h2 class="h5 mb-3">Change password</h2>
+
+            <EditForm Model="_form" OnSubmit="SaveAsync">
+                <div class="mb-3">
+                    <label for="current" class="form-label">Current password</label>
+                    <InputText id="current" type="password" class="form-control" autocomplete="current-password" @bind-Value="_form.Current" />
+                </div>
+                <div class="mb-3">
+                    <label for="new" class="form-label">New password</label>
+                    <InputText id="new" type="password" class="form-control" autocomplete="new-password" @bind-Value="_form.New" />
+                    <div class="form-text">@PasswordPolicy.Description</div>
+                </div>
+                <div class="mb-3">
+                    <label for="confirm" class="form-label">Repeat new password</label>
+                    <InputText id="confirm" type="password" class="form-control" autocomplete="new-password" @bind-Value="_form.Confirm" />
+                </div>
+
+                @if (_error is not null)
+                {
+                    <div class="alert alert-danger" role="alert">@_error</div>
+                }
+
+                <button type="submit" class="btn btn-primary" disabled="@_saving">
+                    @(_saving ? "Saving…" : "Change password")
+                </button>
+                <p class="form-text mb-0 mt-2">You will be signed out on every device.</p>
+            </EditForm>
+        </div>
+    </div>
+</div>
+
+@code {
+    private sealed class PasswordForm
+    {
+        public string Current { get; set; } = "";
+        public string New { get; set; } = "";
+        public string Confirm { get; set; } = "";
+    }
+
+    private readonly PasswordForm _form = new();
+    private string _name = "";
+    private string? _error;
+    private bool _saving;
+
+    protected override async Task OnInitializedAsync()
+        => _name = (await CurrentUser.GetCurrentUserAsync()).UserName;
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+
+        if (_form.New != _form.Confirm)
+        {
+            _error = "The two new passwords do not match.";
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            var result = await Accounts.ChangePasswordAsync(_form.Current, _form.New);
+
+            if (result.IsSuccess) Navigation.NavigateTo("/logout?PasswordChanged=true", forceLoad: true);
+            else _error = result.Error;
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

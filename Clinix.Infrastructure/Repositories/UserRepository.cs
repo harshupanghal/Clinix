@@ -1,21 +1,16 @@
-﻿using Clinix.Application.Interfaces.UserRepo;
+using Clinix.Application.Common;
+using Clinix.Application.Interfaces.UserRepo;
 using Clinix.Domain.Entities.ApplicationUsers;
 using Clinix.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Clinix.Infrastructure.Repositories;
 
 public class UserRepository : IUserRepository
     {
     private readonly ClinixDbContext _db;
-    private readonly ILogger<UserRepository> _logger;
 
-    public UserRepository(ClinixDbContext db, ILogger<UserRepository> logger)
-        {
-        _db = db;
-        _logger = logger;
-        }
+    public UserRepository(ClinixDbContext db) => _db = db;
 
     public async Task<User?> GetByEmailAsync(string email, CancellationToken ct = default)
         {
@@ -34,7 +29,7 @@ public class UserRepository : IUserRepository
         if (string.IsNullOrWhiteSpace(phone))
             return null;
 
-        var normalized = NormalizePhone(phone);
+        var normalized = PhoneNumbers.Normalize(phone);
         return await _db.Users
             .AsNoTracking()
             .Where(u => !u.IsDeleted && u.Phone == normalized)
@@ -74,78 +69,48 @@ public class UserRepository : IUserRepository
         existingUser.UpdatedBy = user.UpdatedBy;
         existingUser.IsProfileCompleted = user.IsProfileCompleted;
 
-        _db.Users.Update(existingUser);
         }
 
-    public async Task DeleteAsync(long id, CancellationToken ct = default)
-        {
-        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id && !u.IsDeleted, ct);
-        if (user == null)
-            throw new KeyNotFoundException($"User with ID {id} not found.");
+    public Task<User?> GetByIdIncludingDeletedAsync(long id, CancellationToken ct = default)
+        => _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id, ct);
 
+    public async Task DeleteAsync(long id, string deletedBy, CancellationToken ct = default)
+        {
+        var user = await GetTrackedAsync(id, ct);
         user.IsDeleted = true;
+        user.SecurityStamp = User.NewSecurityStamp(); // sign them out everywhere
+        Touch(user, deletedBy);
+        }
+
+    public async Task ReactivateAsync(long id, string reactivatedBy, CancellationToken ct = default)
+        {
+        var user = await GetTrackedAsync(id, ct);
+        user.IsDeleted = false;
+        user.FailedLoginCount = 0;
+        user.LockoutEndUtc = null;
+        Touch(user, reactivatedBy);
+        }
+
+    public async Task SetPasswordAsync(long id, string passwordHash, string updatedBy, CancellationToken ct = default)
+        {
+        var user = await GetTrackedAsync(id, ct);
+        user.PasswordHash = passwordHash;
+        user.SecurityStamp = User.NewSecurityStamp();
+        user.FailedLoginCount = 0;
+        user.LockoutEndUtc = null;
+        Touch(user, updatedBy);
+        }
+
+    public Task<List<User>> GetAllAsync(CancellationToken ct = default)
+        => _db.Users.AsNoTracking().OrderByDescending(u => u.CreatedAt).ToListAsync(ct);
+
+    private async Task<User> GetTrackedAsync(long id, CancellationToken ct)
+        => await _db.Users.FirstOrDefaultAsync(u => u.Id == id, ct)
+           ?? throw new KeyNotFoundException($"User with ID {id} not found.");
+
+    private static void Touch(User user, string by)
+        {
         user.UpdatedAt = DateTime.UtcNow;
-
-        _db.Users.Update(user);
-        }
-
-    public async Task<List<User>> GetAllAsync(CancellationToken ct = default)
-        {
-        return await _db.Users
-            .AsNoTracking()
-            .Where(u => !u.IsDeleted)
-            .OrderByDescending(u => u.CreatedAt)
-            .ToListAsync(ct);
-        }
-
-    /// <summary>
-    /// Gets all users with eager loading of related Doctor, Patient, and Staff entities.
-    /// This is more efficient than making separate queries for each role type.
-    /// </summary>
-    public async Task<List<User>> GetAllWithRoleDetailsAsync(CancellationToken ct = default)
-        {
-        _logger.LogTrace("Getting all users with role details");
-
-        // Note: Since Doctor, Patient, and Staff have one-to-one relationships with User,
-        // we can't use Include here because there's no navigation property from User to these entities.
-        // The relationships are defined the other way (Doctor.User, Patient.User, Staff.User).
-        // 
-        // For this pattern, we'll just return users and let the service layer
-        // query Doctor, Patient, and Staff repositories separately.
-        // This is actually more efficient than trying to use complex joins here.
-
-        return await _db.Users
-            .AsNoTracking()
-            .Where(u => !u.IsDeleted)
-            .OrderByDescending(u => u.CreatedAt)
-            .ToListAsync(ct);
-        }
-
-    /// <summary>
-    /// Counts users by specific role
-    /// </summary>
-    public async Task<int> CountByRoleAsync(string role, CancellationToken ct = default)
-        {
-        if (string.IsNullOrWhiteSpace(role))
-            {
-            _logger.LogWarning("CountByRoleAsync called with empty role");
-            return 0;
-            }
-
-        _logger.LogTrace("Counting users with role: {Role}", role);
-
-        return await _db.Users
-            .AsNoTracking()
-            .Where(u => !u.IsDeleted && u.Role == role)
-            .CountAsync(ct);
-        }
-
-    private static string NormalizePhone(string phone)
-        {
-        var trimmed = phone?.Trim() ?? string.Empty;
-        var keepPlus = trimmed.StartsWith("+");
-        var digitsOnly = new string(trimmed.Where(char.IsDigit).ToArray());
-        return keepPlus ? "+" + digitsOnly : digitsOnly;
+        user.UpdatedBy = by;
         }
     }
-

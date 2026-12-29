@@ -22,23 +22,42 @@ public sealed class AppointmentRepository : IAppointmentRepository
             .Include(a => a.FollowUps)
             .FirstOrDefaultAsync(a => a.Id == id, ct);
 
+    public Task<Appointment?> GetForDisplayAsync(long id, CancellationToken ct = default) =>
+        ForDisplay().FirstOrDefaultAsync(a => a.Id == id, ct);
+
     public Task<List<Appointment>> GetByPatientAsync(long patientId, CancellationToken ct = default) =>
-        _db.Appointments
-            .Include(a => a.Patient)
-                .ThenInclude(p => p!.User)
-            .Include(a => a.Provider)
+        ForDisplay()
             .Where(a => a.PatientId == patientId)
             .OrderBy(a => a.When.Start)
             .ToListAsync(ct);
 
     public Task<List<Appointment>> GetByProviderAsync(long providerId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
-        _db.Appointments
-            .Include(a => a.Patient)
-                .ThenInclude(p => p!.User)
-            .Include(a => a.Provider)
+        ForDisplay()
             .Where(a => a.ProviderId == providerId && a.When.Start < to && a.When.End > from)
             .OrderBy(a => a.When.Start)
             .ToListAsync(ct);
+
+    public Task<List<Appointment>> GetOpenFromAsync(long providerId, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
+        _db.Appointments
+            .Where(a => a.ProviderId == providerId && a.When.Start >= from && a.When.Start < to)
+            .Where(a => AppointmentStatusExtensions.SlotBlocking.Contains(a.Status))
+            .OrderBy(a => a.When.Start)
+            .ToListAsync(ct);
+
+    public Task<int> CountUpcomingForUserAsync(long userId, DateTimeOffset now, CancellationToken ct = default) =>
+        _db.Appointments
+            .Where(a => a.When.End > now && AppointmentStatusExtensions.SlotBlocking.Contains(a.Status))
+            .CountAsync(a => a.Patient!.UserId == userId
+                || _db.Doctors.Any(d => d.UserId == userId && d.ProviderId == a.ProviderId), ct);
+
+    // Untracked: a tracked read would hand back whatever copy this context
+    // already holds, and a Blazor circuit keeps its context for hours.
+    private IQueryable<Appointment> ForDisplay() =>
+        _db.Appointments
+            .AsNoTracking()
+            .Include(a => a.Patient)
+                .ThenInclude(p => p!.User)
+            .Include(a => a.Provider);
 
     /// <summary>
     /// Returns the ids of slot-blocking appointments overlapping [from, to) for a

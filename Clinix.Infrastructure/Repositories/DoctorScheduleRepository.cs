@@ -1,4 +1,4 @@
-﻿using Clinix.Domain.Entities.ApplicationUsers;
+using Clinix.Domain.Entities.ApplicationUsers;
 using Clinix.Domain.Interfaces;
 using Clinix.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +23,25 @@ public sealed class DoctorScheduleRepository : IDoctorScheduleRepository
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.DoctorId == doctorId && s.DayOfWeek == day, ct);
 
+    public Task<List<DoctorSchedule>> GetByProviderAsync(long providerId, CancellationToken ct = default) =>
+        _db.DoctorSchedules
+            .AsNoTracking()
+            .Where(s => s.Doctor.ProviderId == providerId)
+            .ToListAsync(ct);
+
+    public async Task SetHoursAsync(long providerId, TimeSpan start, TimeSpan end, CancellationToken ct = default)
+        {
+        var days = await _db.DoctorSchedules
+            .Where(s => s.Doctor.ProviderId == providerId && s.IsAvailable)
+            .ToListAsync(ct);
+
+        foreach (var day in days)
+            {
+            day.StartTime = start;
+            day.EndTime = end;
+            }
+        }
+
     public Task<List<DoctorSchedule>> GetByProviderAndDayAsync(long providerId, DayOfWeek day, CancellationToken ct = default) =>
         _db.DoctorSchedules
             .Include(s => s.Doctor)
@@ -33,7 +52,6 @@ public sealed class DoctorScheduleRepository : IDoctorScheduleRepository
     public async Task AddRangeAsync(List<DoctorSchedule> schedules, CancellationToken ct = default)
         {
         await _db.DoctorSchedules.AddRangeAsync(schedules, ct);
-        await _db.SaveChangesAsync(ct);
         }
 
     public async Task UpdateAsync(DoctorSchedule schedule, CancellationToken ct = default)

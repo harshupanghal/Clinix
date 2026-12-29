@@ -11,14 +11,7 @@ using System.Data;
 /// </summary>
 public interface IUnitOfWork
     {
-    Task BeginTransactionAsync(CancellationToken ct = default);
-
-    Task BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken ct = default);
-
-    Task CommitAsync(CancellationToken ct = default);
-
-    Task RollbackAsync(CancellationToken ct = default);
-
+    /// <summary>Flushes staged changes, inside the surrounding transaction when there is one.</summary>
     Task SaveChangesAsync(CancellationToken ct = default);
 
     /// <summary>

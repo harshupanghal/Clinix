@@ -1,4 +1,4 @@
-﻿@page "/provider/settings/{ProviderId:long}"
+@page "/provider/settings/{ProviderId:long}"
 @page "/provider/settings"
 @attribute [Authorize(Roles = "Doctor,Admin")]
 @rendermode InteractiveServer
@@ -9,6 +9,9 @@
 @inject IProviderAppService ProviderService
 @inject ICurrentUserService CurrentUser
 @inject NavigationManager Navigation
+@inject ILogger<ProviderSettings> Logger
+
+<PageTitle>Working hours – Clinix</PageTitle>
 
 <div class="provider-settings-page">
    
@@ -22,7 +25,6 @@
                 @(_isAdminView ? "Provider Working Hours" : "My Working Hours")
             </h1>
             <p class="page-subtitle">@(_isAdminView ? "Configure provider availability and schedule" : "Set your daily working hours and availability")</p>
-            <!-- ✅ NEW: Show provider name if admin viewing another provider -->
             @if (_isAdminView && Model is not null)
             {
                 <p class="page-provider-info">
@@ -220,7 +222,7 @@
     private bool _authorized;
     private bool _isAdminView;
     private bool _saving;
-    private CurrentUserInfo _userInfo = new(false, "", "", "");
+    private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
     private long _providerId;
 
     protected override async Task OnInitializedAsync()
@@ -258,7 +260,7 @@
                 return;
             }
             
-            if (long.TryParse(_userInfo.ProviderId, out var providerId))
+            if (_userInfo.ProviderId is { } providerId)
             {
                 _providerId = providerId;
                 _authorized = true;
@@ -292,7 +294,7 @@
         }
         catch (Exception ex)
         {
-            Error = $"Failed to load working hours: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
         }
     }
 
@@ -333,7 +335,7 @@
         }
         catch (Exception ex)
         {
-            Error = $"Error saving working hours: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
         }
         finally
         {

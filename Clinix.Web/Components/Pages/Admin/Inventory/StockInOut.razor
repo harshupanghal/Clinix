@@ -1,4 +1,4 @@
-﻿@page "/inventory/stock/{ItemId:int}"
+@page "/inventory/stock/{ItemId:int}"
 @attribute [Authorize(Roles = "Admin, Chemist")] 
 @rendermode InteractiveServer
 @using System.ComponentModel.DataAnnotations
@@ -9,6 +9,9 @@
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
 @inject IJSRuntime Js
+@inject ILogger<StockInOut> Logger
+
+<PageTitle>Stock movement – Clinix</PageTitle>
 
 <div class="stock-management-page">
    
@@ -354,7 +357,6 @@
 @code {
     [Parameter] public int ItemId { get; set; }
     private InventoryItem? _item;
-    [SupplyParameterFromForm]
     private StockModel _model { get; set; } = new();
     private bool _isLoading;
     private string? _error;
@@ -383,21 +385,14 @@
 
         try
         {
-            var username = (await AuthStateProvider.GetAuthenticationStateAsync()).User.Identity?.Name ?? "Unknown";
-
             if (_model.TransactionType == "IN")
             {
-                await InventoryService.StockInAsync(ItemId, _model.Quantity, username, _model.Description);
+                await InventoryService.StockInAsync(ItemId, _model.Quantity, _model.Description);
                 _success = "Stock added successfully!";
             }
             else if (_model.TransactionType == "OUT")
             {
-                if (_item != null && _model.Quantity > _item.CurrentStock)
-                {
-                    _error = "Cannot stock out more than current stock.";
-                    return;
-                }
-                await InventoryService.StockOutAsync(ItemId, _model.Quantity, username, _model.Description);
+                await InventoryService.StockOutAsync(ItemId, _model.Quantity, _model.Description);
                 _success = "Stock deducted successfully!";
             }
             else
@@ -411,7 +406,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = UserMessage.For(ex, Logger);
         }
         finally
         {

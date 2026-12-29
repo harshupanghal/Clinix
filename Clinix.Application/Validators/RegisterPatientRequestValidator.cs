@@ -1,4 +1,5 @@
-﻿using Clinix.Application.Dtos.Patient;
+using Clinix.Application.Dtos.Patient;
+using Clinix.Application.Common;
 using FluentValidation;
 
 namespace Clinix.Application.Validators;
@@ -17,15 +18,12 @@ public class RegisterPatientRequestValidator : AbstractValidator<RegisterPatient
 
         RuleFor(x => x.Phone)
             .NotEmpty().WithMessage("Phone number is required.")
-            .Matches(@"^\+?\d{10,15}$").WithMessage("Invalid phone number format. Include country code if required.");
+            .Must(phone => PhoneNumbers.IsValid(PhoneNumbers.Normalize(phone)))
+            .WithMessage("Enter a phone number of 10 to 15 digits.");
 
-        RuleFor(x => x.Password)
-            .NotEmpty().WithMessage("Password is required.")
-            .MinimumLength(8).WithMessage("Password must be at least 8 characters.")
-            .Matches("[A-Z]").WithMessage("Password must contain at least one uppercase letter.")
-            .Matches("[a-z]").WithMessage("Password must contain at least one lowercase letter.")
-            .Matches(@"\d").WithMessage("Password must contain at least one number.")
-            .Matches("[!@#$%^&*(),.?\":{}|<>]").WithMessage("Password must contain at least one special character.");
+        RuleFor(x => x.Password).Custom((password, context) =>
+            {
+            if (PasswordPolicy.Validate(password) is { } weakness) context.AddFailure(weakness);
+            });
         }
     }
-

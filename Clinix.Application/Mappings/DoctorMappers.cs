@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using Clinix.Application.Dtos;
 using Clinix.Domain.Entities.ApplicationUsers;
@@ -7,7 +7,7 @@ namespace Clinix.Application.Mappings;
 
 public static class DoctorMappers
     {
-    public static Doctor CreateFrom(User user, CreateDoctorRequest req)
+    public static Doctor CreateFrom(User user, CreateDoctorRequest req, string createdBy)
         {
         var doctor = new Doctor
             {
@@ -20,8 +20,8 @@ public static class DoctorMappers
             ConsultationFee = req.ConsultationFee,
             ExtensionNumber = req.ExtensionNumber,
             Notes = req.Notes,
-            CreatedBy = "Admin",
-            UpdatedBy = "Admin",
+            CreatedBy = createdBy,
+            UpdatedBy = createdBy,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
             };

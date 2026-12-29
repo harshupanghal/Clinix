@@ -18,7 +18,7 @@ public sealed class ProviderRepository : IProviderRepository
     /// Filtering runs in SQL rather than pulling the whole provider table into
     /// memory, so it stays usable as the directory grows.
     /// </summary>
-    public async Task<List<Provider>> SearchAsync(string[] keywords, CancellationToken ct = default)
+    public async Task<List<Provider>> SearchAsync(string[] keywords, bool bookableOnly = false, CancellationToken ct = default)
         {
         var terms = (keywords ?? Array.Empty<string>())
             .Where(k => !string.IsNullOrWhiteSpace(k))
@@ -27,6 +27,7 @@ public sealed class ProviderRepository : IProviderRepository
             .ToList();
 
         var query = _db.Providers.AsNoTracking();
+        if (bookableOnly) query = Bookable(query);
 
         if (terms.Count > 0)
             {
@@ -48,6 +49,16 @@ public sealed class ProviderRepository : IProviderRepository
 
         return await query.OrderBy(p => p.Name).ToListAsync(ct);
         }
+
+    public Task<bool> IsBookableAsync(long providerId, CancellationToken ct = default)
+        => Bookable(_db.Providers.AsNoTracking()).AnyAsync(p => p.Id == providerId, ct);
+
+    // A provider with doctors attached is bookable while at least one of them is
+    // still here. A provider without any is a shared resource and always bookable.
+    private IQueryable<Provider> Bookable(IQueryable<Provider> providers)
+        => providers.Where(p =>
+            !_db.Doctors.Any(d => d.ProviderId == p.Id)
+            || _db.Doctors.Any(d => d.ProviderId == p.Id && d.IsActive && !d.User.IsDeleted));
 
     private static System.Linq.Expressions.Expression<Func<Provider, bool>> Or(
         System.Linq.Expressions.Expression<Func<Provider, bool>> left,

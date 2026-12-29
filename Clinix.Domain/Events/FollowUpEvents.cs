@@ -1,4 +1,4 @@
-﻿namespace Clinix.Domain.Events;
+namespace Clinix.Domain.Events;
 
 using Clinix.Domain.Abstractions;
 
@@ -24,5 +24,14 @@ public sealed class FollowUpCompleted : IDomainEvent
 
     // ✅ Fixed: 'id' → 'followUpId'
     public FollowUpCompleted(long followUpId)
+        => FollowUpId = followUpId;
+    }
+
+public sealed class FollowUpReminderDue : IDomainEvent
+    {
+    public long FollowUpId { get; }
+    public DateTimeOffset OccurredOn { get; } = DateTimeOffset.UtcNow;
+
+    public FollowUpReminderDue(long followUpId)
         => FollowUpId = followUpId;
     }

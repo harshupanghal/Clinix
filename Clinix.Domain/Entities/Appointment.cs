@@ -1,4 +1,6 @@
-﻿namespace Clinix.Domain.Entities;
+using Clinix.Domain.Exceptions;
+
+namespace Clinix.Domain.Entities;
 using Clinix.Domain.Abstractions;
 using Clinix.Domain.Entities.ApplicationUsers;
 using Clinix.Domain.Enums;
@@ -42,14 +44,14 @@ public sealed class Appointment : Entity
     // ✅ Method to raise event after save (called from application service)
     public void RaiseScheduledEvent()
         {
-        if (Id == 0) throw new InvalidOperationException("Cannot raise scheduled event before appointment is saved");
+        if (Id == 0) throw new DomainRuleException("Cannot raise scheduled event before appointment is saved");
         Raise(new AppointmentScheduled(Id));
         }
 
     public void Reschedule(DateRange newWhen)
         {
-        if (Status is AppointmentStatus.Cancelled or AppointmentStatus.Completed or AppointmentStatus.Rejected)
-            throw new InvalidOperationException("Cannot reschedule in current state.");
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot reschedule an appointment that is {Describe(Status)}.");
         var prev = When.Start;
         When = newWhen;
         UpdatedAt = DateTimeOffset.UtcNow;
@@ -59,23 +61,45 @@ public sealed class Appointment : Entity
     public void Cancel(string? reason = null)
         {
         if (Status == AppointmentStatus.Cancelled) return;
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot cancel an appointment that is {Describe(Status)}.");
+
         Status = AppointmentStatus.Cancelled;
         UpdatedAt = DateTimeOffset.UtcNow;
         Raise(new AppointmentCancelled(Id, reason));
         }
 
-    public void Complete()
+    /// <summary>
+    /// Marks the visit as done. Returns false, changing nothing, when the
+    /// appointment is not open, so callers do not act on a visit that never happened.
+    /// </summary>
+    public bool Complete()
         {
-        if (Status != AppointmentStatus.Scheduled) return;
+        if (!Status.BlocksSlot()) return false;
+
         Status = AppointmentStatus.Completed;
         UpdatedAt = DateTimeOffset.UtcNow;
         Raise(new AppointmentCompleted(Id));
+        return true;
+        }
+
+    /// <summary>Records that the patient did not arrive. Only possible once the slot has started.</summary>
+    public void MarkNoShow(DateTimeOffset now)
+        {
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot mark an appointment that is {Describe(Status)} as a no-show.");
+        if (now < When.Start)
+            throw new DomainRuleException("An appointment cannot be a no-show before it starts.");
+
+        Status = AppointmentStatus.NoShow;
+        UpdatedAt = DateTimeOffset.UtcNow;
         }
 
     public void Approve()
         {
-        if (Status is AppointmentStatus.Rejected or AppointmentStatus.Cancelled or AppointmentStatus.Completed)
-            throw new InvalidOperationException("Cannot approve in current state.");
+        if (Status == AppointmentStatus.Confirmed) return;
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot approve an appointment that is {Describe(Status)}.");
         Status = AppointmentStatus.Confirmed;
         UpdatedAt = DateTimeOffset.UtcNow;
         Raise(new AppointmentApproved(Id));
@@ -83,8 +107,8 @@ public sealed class Appointment : Entity
 
     public void Reject(string? reason = null)
         {
-        if (Status == AppointmentStatus.Completed)
-            throw new InvalidOperationException("Cannot reject a completed appointment.");
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot reject an appointment that is {Describe(Status)}.");
         Status = AppointmentStatus.Rejected;
         UpdatedAt = DateTimeOffset.UtcNow;
         AddNote(string.IsNullOrWhiteSpace(reason) ? "Rejected." : $"Rejected: {reason}");
@@ -97,6 +121,9 @@ public sealed class Appointment : Entity
         Notes = string.IsNullOrWhiteSpace(Notes) ? note.Trim() : $"{Notes}\n{note.Trim()}";
         UpdatedAt = DateTimeOffset.UtcNow;
         }
+
+    private static string Describe(AppointmentStatus status)
+        => status == AppointmentStatus.NoShow ? "a no-show" : status.ToString().ToLowerInvariant();
 
     public FollowUp CreateFollowUp(DateTimeOffset dueBy, string? reason = null)
         {

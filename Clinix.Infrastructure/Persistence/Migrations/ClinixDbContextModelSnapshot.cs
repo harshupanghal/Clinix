@@ -17,7 +17,7 @@ namespace Clinix.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.9")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -31,6 +31,7 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("DoctorId"));
 
                     b.Property<decimal?>("ConsultationFee")
+                        .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
                     b.Property<DateTime>("CreatedAt")
@@ -269,6 +270,9 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("nvarchar(320)");
 
+                    b.Property<int>("FailedLoginCount")
+                        .HasColumnType("int");
+
                     b.Property<string>("FullName")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -283,6 +287,9 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("LockoutEndUtc")
+                        .HasColumnType("datetime2");
 
                     b.Property<string>("PasswordHash")
                         .IsRequired()
@@ -299,6 +306,11 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<string>("SecurityStamp")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
@@ -312,7 +324,8 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .HasFilter("[IsDeleted] = 0 AND [Email] IS NOT NULL AND [Email] <> ''");
 
                     b.HasIndex("Phone")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
 
                     b.ToTable("Users", (string)null);
                 });
@@ -335,9 +348,6 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<long>("PatientId")
-                        .HasColumnType("bigint");
-
-                    b.Property<long?>("PatientId1")
                         .HasColumnType("bigint");
 
                     b.Property<long>("ProviderId")
@@ -363,8 +373,6 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     b.HasIndex("DoctorId");
 
                     b.HasIndex("PatientId");
-
-                    b.HasIndex("PatientId1");
 
                     b.HasIndex("ProviderId");
 
@@ -532,6 +540,10 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("DeadLetteredAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("Delivered")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("LastError")
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
@@ -698,6 +710,25 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     b.ToTable("SeedStatuses");
                 });
 
+            modelBuilder.Entity("Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("FriendlyName")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Xml")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DataProtectionKeys");
+                });
+
             modelBuilder.Entity("Clinix.Domain.Entities.ApplicationUsers.Doctor", b =>
                 {
                     b.HasOne("Clinix.Domain.Entities.ApplicationUsers.User", "User")
@@ -749,14 +780,10 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .HasForeignKey("DoctorId");
 
                     b.HasOne("Clinix.Domain.Entities.ApplicationUsers.Patient", "Patient")
-                        .WithMany()
+                        .WithMany("Appointments")
                         .HasForeignKey("PatientId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
-
-                    b.HasOne("Clinix.Domain.Entities.ApplicationUsers.Patient", null)
-                        .WithMany("Appointments")
-                        .HasForeignKey("PatientId1");
 
                     b.HasOne("Clinix.Domain.Entities.Provider", "Provider")
                         .WithMany()

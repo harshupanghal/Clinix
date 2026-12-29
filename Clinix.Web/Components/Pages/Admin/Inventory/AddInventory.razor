@@ -1,4 +1,4 @@
-﻿@page "/inventory/add"
+@page "/inventory/add"
 @attribute [Authorize(Roles = "Admin, Chemist")] 
 @rendermode InteractiveServer
 @using Clinix.Application.Interfaces
@@ -7,6 +7,9 @@
 @inject IInventoryService InventoryService
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
+@inject ILogger<AddInventory> Logger
+
+<PageTitle>New inventory item – Clinix</PageTitle>
 
 <div class="add-inventory-page">
     <!-- Page Header -->
@@ -311,7 +314,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = UserMessage.For(ex, Logger);
         }
         finally
         {

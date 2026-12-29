@@ -1,14 +1,18 @@
-﻿@page "/patient/edit-profile"
+@page "/patient/edit-profile"
+@page "/patient/complete-profile"
 @rendermode InteractiveServer
 @attribute [Authorize(Roles = "Patient")]
+@implements IDisposable
 @using Clinix.Application.Dtos
 @using Clinix.Application.Dtos.Patient
-@using Clinix.Web.Services
-@inject IPatientDashboardUiService DashboardUiService
-@inject AuthenticationStateProvider AuthProvider
+@using Clinix.Application.Interfaces.Functionalities
+@inject IPatientDashboardService DashboardService
+@inject ICurrentUserService CurrentUser
 @inject NavigationManager NavigationManager
 @inject Blazored.Toast.Services.IToastService ToastService
 @using Blazored.FluentValidation
+
+<PageTitle>My profile – Clinix</PageTitle>
 
 <div class="edit-profile-page">
 
@@ -421,27 +425,13 @@
         cts = new CancellationTokenSource();
         isLoading = true;
 
-        var auth = await AuthProvider.GetAuthenticationStateAsync();
-        var user = auth.User;
-        if (!(user.Identity?.IsAuthenticated ?? false))
-        {
-            NavigationManager.NavigateTo("/login");
-            return;
-        }
-
-        var idClaim = user.FindFirst("UserId") ?? user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier);
-        if (idClaim == null || !long.TryParse(idClaim.Value, out var userId))
-        {
-            ToastService.ShowError("Unable to identify your account. Please login again.");
-            NavigationManager.NavigateTo("/login", forceLoad: true);
-            return;
-        }
+        var userId = (await CurrentUser.GetCurrentUserAsync()).UserId;
 
         model.UserId = userId;
 
         try
         {
-            var dto = await DashboardUiService.GetDashboardAsync(userId, cts.Token);
+            var dto = await DashboardService.GetDashboardAsync(userId, cts.Token);
             if (dto != null)
             {
                 model.FullName = dto.FullName;
@@ -473,7 +463,7 @@
 
         try
         {
-            var result = await DashboardUiService.UpdateProfileAsync(model, cts?.Token ?? CancellationToken.None);
+            var result = await DashboardService.UpdateProfileAsync(model, cts?.Token ?? CancellationToken.None);
             if (result.IsSuccess)
             {
                 ToastService.ShowSuccess("Profile updated successfully.");

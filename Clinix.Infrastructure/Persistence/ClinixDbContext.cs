@@ -1,14 +1,21 @@
-﻿using Clinix.Domain.Entities;
+using Clinix.Domain.Entities;
 using Clinix.Domain.Entities.ApplicationUsers;
 using Clinix.Domain.Entities.Inventory;
 using Clinix.Domain.Entities.System;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace Clinix.Infrastructure.Persistence;
 
-public class ClinixDbContext : DbContext
+public class ClinixDbContext : DbContext, IDataProtectionKeyContext
     {
     public ClinixDbContext(DbContextOptions<ClinixDbContext> options) : base(options) { }
+
+    /// <summary>
+    /// Keys that sign the auth cookie. Kept here so a redeploy or a second
+    /// instance does not sign everybody out.
+    /// </summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     // Users & roles
     public DbSet<User> Users => Set<User>();
@@ -46,7 +53,10 @@ public class ClinixDbContext : DbContext
             b.Property(x => x.Role).IsRequired().HasMaxLength(50);
             b.Property(x => x.IsDeleted).HasDefaultValue(false);
             b.Property(x => x.IsProfileCompleted).HasDefaultValue(false);
-            b.HasIndex(x => x.Phone).IsUnique();
+            b.Property(x => x.SecurityStamp).IsRequired().HasMaxLength(32);
+            // The phone number is the login name. Filtered, like email, so a
+            // deactivated account does not block the number forever.
+            b.HasIndex(x => x.Phone).IsUnique().HasFilter("[IsDeleted] = 0");
             // Email is unique among live users. Filtered so soft-deleted rows do
             // not permanently reserve an address.
             b.HasIndex(x => x.Email).IsUnique().HasFilter("[IsDeleted] = 0 AND [Email] IS NOT NULL AND [Email] <> ''");
@@ -74,6 +84,8 @@ public class ClinixDbContext : DbContext
         {
             b.ToTable("Doctors");
             b.HasKey(x => x.DoctorId);
+
+            b.Property(d => d.ConsultationFee).HasPrecision(18, 2);
 
             b.HasOne(d => d.User)
                 .WithOne()
@@ -147,7 +159,7 @@ public class ClinixDbContext : DbContext
 
             // ✅ FIXED: Changed from CASCADE to NO ACTION
             b.HasOne(a => a.Patient)
-                .WithMany()
+                .WithMany(p => p.Appointments)
                 .HasForeignKey(a => a.PatientId)
                 .OnDelete(DeleteBehavior.NoAction);  // ✅ Changed from Restrict/Cascade
 
@@ -205,6 +217,7 @@ public class ClinixDbContext : DbContext
             b.Property(x => x.Channel).HasMaxLength(50);
             b.Property(x => x.LockedBy).HasMaxLength(100);
             b.Property(x => x.LastError).HasMaxLength(2000);
+            b.Property(x => x.Delivered).HasMaxLength(200);
 
             // Covers the relay's claim query: unprocessed, not dead-lettered,
             // due for another attempt, and not currently leased.

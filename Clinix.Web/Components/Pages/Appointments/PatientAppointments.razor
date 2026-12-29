@@ -1,5 +1,6 @@
-﻿@page "/appointments/patient"
-@attribute [Authorize(Roles = "Patient")]
+@page "/appointments/patient"
+@page "/appointments/patient/{PatientId:long}"
+@attribute [Authorize(Roles = "Patient,Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
 @using Clinix.Application.Interfaces
@@ -8,7 +9,9 @@
 @inject IAppointmentAppService AppointmentService
 @inject ICurrentUserService CurrentUser
 @inject NavigationManager Navigation
-@inject AuthenticationStateProvider AuthStateProvider
+@inject ILogger<PatientAppointments> Logger
+
+<PageTitle>Appointments – Clinix</PageTitle>
 
 <div class="patient-appointments-page">
 
@@ -19,7 +22,7 @@
                     <path d="M11 6.5a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm-3 0a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm-5 3a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm3 0a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1z"/>
                     <path d="M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5zM1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4H1z"/>
                 </svg>
-                My Appointments
+                @(_userInfo.Role == Roles.Admin ? "Patient Appointments" : "My Appointments")
             </h1>
             <p class="page-subtitle">View and manage your medical appointments</p>
         </div>
@@ -31,7 +34,11 @@
         </a>
     </div>
 
-    @if (Items is null)
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    else if (Items is null)
     {
         <div class="loading-container">
             <div class="spinner-border text-primary" role="status"></div>
@@ -68,7 +75,7 @@
             <button class="filter-tab @(_filterStatus == "Upcoming" ? "active" : "")" 
                     @onclick="@(() => FilterByStatus("Upcoming"))">
                 <span class="tab-label">Upcoming</span>
-                <span class="tab-count">@Items.Count(a => a.Status == AppointmentStatus.Pending || a.Status == AppointmentStatus.Scheduled)</span>
+                <span class="tab-count">@Items.Count(a => IsUpcoming(a))</span>
             </button>
             <button class="filter-tab @(_filterStatus == "Completed" ? "active" : "")" 
                     @onclick="@(() => FilterByStatus("Completed"))">
@@ -150,7 +157,6 @@
                                 <td>
                                     <span class="type-badge">@a.Type</span>
                                 </td>
-                                <!-- ✅ UPDATED: Show Doctor Name instead of Provider ID -->
                                 <td>
                                     <span class="doctor-name"> @a.DoctorName</span>
                                 </td>
@@ -180,10 +186,13 @@
 
 
 @code {
+    [Parameter] public long? PatientId { get; set; }
+
+    private string? _error;
     private List<AppointmentSummaryDto>? Items;
     private List<AppointmentSummaryDto> FilteredItems => Items?.Where(FilterPredicate).ToList() ?? new();
     
-    private CurrentUserInfo _userInfo = new(false, "", "", "");
+    private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
     private long _patientId;
     private string _filterStatus = "All";
 
@@ -197,22 +206,24 @@
             return;
         }
 
-        if (long.TryParse(_userInfo.PatientId, out var patientId))
-        {
-            _patientId = patientId;
-            await LoadAppointmentsAsync();
-        }
+        // An administrator can open any patient's list. A patient always gets their own.
+        _patientId = (_userInfo.Role == Roles.Admin ? PatientId : _userInfo.PatientId) ?? 0;
+
+        if (_patientId != 0) await LoadAppointmentsAsync();
+        else Items = [];
     }
 
     private async Task LoadAppointmentsAsync()
     {
         try
         {
-            Items = await AppointmentService.GetByPatientAsync(_patientId);
+            // Newest first, so what is coming up is at the top.
+            Items = (await AppointmentService.GetByPatientAsync(_patientId)).OrderByDescending(a => a.Start).ToList();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            Items = new List<AppointmentSummaryDto>();
+            _error = UserMessage.For(ex, Logger);
+            Items = [];
         }
     }
 
@@ -221,9 +232,12 @@
         _filterStatus = status;
     }
 
+    private static bool IsUpcoming(AppointmentSummaryDto a)
+        => a.Status.BlocksSlot() && a.End > DateTimeOffset.Now;
+
     private bool FilterPredicate(AppointmentSummaryDto a) => _filterStatus switch
     {
-        "Upcoming" => a.Status == AppointmentStatus.Pending || a.Status == AppointmentStatus.Scheduled,
+        "Upcoming" => IsUpcoming(a),
         "Completed" => a.Status == AppointmentStatus.Completed,
         "Cancelled" => a.Status == AppointmentStatus.Cancelled,
         _ => true

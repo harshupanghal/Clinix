@@ -1,177 +1,117 @@
-﻿using Clinix.Domain.Interfaces;
-using Clinix.Infrastructure.Contacts;
+using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
+using Clinix.Application.Options;
+using Clinix.Domain.Interfaces;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Clinix.Application.Options;
-using Clinix.Application.Interfaces;
-using Clinix.Application.Interfaces.Functionalities;
-using static Clinix.Infrastructure.Notifications.NotificationTemplates;
 
 namespace Clinix.Infrastructure.Background;
 
 /// <summary>
-/// Background worker that sends follow-up reminders to patients.
-/// Runs every 60 seconds and checks for follow-ups due within configured window.
+/// Finds follow-ups that are coming due and queues one reminder for each.
+///
+/// It sends nothing itself. Marking the follow-up as reminded and writing the
+/// outbox message happen in one transaction, so delivery inherits the outbox's
+/// retries, and the row version means that when several instances scan at once
+/// only one of them queues the reminder.
 /// </summary>
 public sealed class FollowUpReminderWorker : BackgroundService
     {
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IOptionsMonitor<ReminderOptions> _reminders;
+    private readonly IOptionsMonitor<NotificationsOptions> _notifications;
+    private readonly TimeProvider _clock;
     private readonly ILogger<FollowUpReminderWorker> _logger;
-    private readonly ReminderOptions _opts;
-    private readonly NotificationsOptions _notify;
-    private int _remindersSent = 0;
-    private int _remindersFailed = 0;
 
     public FollowUpReminderWorker(
         IServiceScopeFactory scopeFactory,
-        IOptions<ReminderOptions> opts,
-        IOptions<NotificationsOptions> notify,
+        IOptionsMonitor<ReminderOptions> reminders,
+        IOptionsMonitor<NotificationsOptions> notifications,
+        TimeProvider clock,
         ILogger<FollowUpReminderWorker> logger)
         {
         _scopeFactory = scopeFactory;
+        _reminders = reminders;
+        _notifications = notifications;
+        _clock = clock;
         _logger = logger;
-        _opts = opts.Value;
-        _notify = notify.Value;
         }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-        _logger.LogInformation(
-            "\n" +
-            "╔═══════════════════════════════════════════════════════════════╗\n" +
-            "║  🔔 FOLLOW-UP REMINDER WORKER STARTED                        ║\n" +
-            "║  ⏱️  Check Interval: {Interval,-41} ║\n" +
-            "║  🔍 Look Ahead Window: {LookAhead,-37} ║\n" +
-            "║  📧 Notifications Enabled: {Enabled,-34} ║\n" +
-            "╚═══════════════════════════════════════════════════════════════╝",
-            $"{_opts.IntervalSeconds} seconds",
-            $"{_opts.LookAheadMinutes} minutes",
-            _notify.Enabled ? "Yes" : "No (Dev Mode)");
+        var interval = TimeSpan.FromSeconds(Math.Max(5, _reminders.CurrentValue.IntervalSeconds));
+        _logger.LogInformation("Follow-up reminder scan started, every {Interval}", interval);
 
-        var timer = new PeriodicTimer(TimeSpan.FromSeconds(_opts.IntervalSeconds));
+        using var timer = new PeriodicTimer(interval);
 
         try
             {
             while (await timer.WaitForNextTickAsync(stoppingToken))
                 {
-                if (!_notify.Enabled)
+                // With notifications off, leave follow-ups unmarked so they are
+                // still reminded once somebody turns notifications on.
+                if (!_notifications.CurrentValue.Enabled) continue;
+
+                try
                     {
-                    _logger.LogDebug("⏸️  Reminders paused (Notifications disabled in config)");
-                    continue;
+                    await ScanAsync(stoppingToken);
                     }
-
-                using var scope = _scopeFactory.CreateScope();
-                var followUps = scope.ServiceProvider.GetRequiredService<IFollowUpRepository>();
-                var appointments = scope.ServiceProvider.GetRequiredService<IAppointmentRepository>();
-                var contacts = scope.ServiceProvider.GetRequiredService<DbContactProvider>();
-                var sender = scope.ServiceProvider.GetRequiredService<INotificationSender>();
-                var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-
-                var dueUntil = DateTimeOffset.UtcNow.AddMinutes(_opts.LookAheadMinutes);
-                var pending = await followUps.GetPendingDueAsync(dueUntil, stoppingToken);
-
-                if (pending.Any())
+                catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                    _logger.LogInformation(
-                        "\n🔍 [FOLLOW-UP SCAN]\n" +
-                        "   Found {Count} pending follow-ups due by {DueUntil}\n" +
-                        "   Scan Time: {ScanTime}",
-                        pending.Count,
-                        dueUntil.ToString("yyyy-MM-dd HH:mm"),
-                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-                    }
-
-                foreach (var fu in pending)
-                    {
-                    if (fu.LastRemindedAt.HasValue &&
-                        fu.LastRemindedAt >= DateTimeOffset.UtcNow.AddMinutes(-_opts.LookAheadMinutes))
-                        {
-                        _logger.LogDebug("   ⏭️  Follow-up #{Id} already reminded recently, skipping", fu.Id);
-                        continue;
-                        }
-
-                    try
-                        {
-                        _logger.LogInformation("   📤 Sending reminder for Follow-up #{Id}...", fu.Id);
-
-                        var appt = await appointments.GetByIdAsync(fu.AppointmentId, stoppingToken);
-                        if (appt == null)
-                            {
-                            _logger.LogWarning("   ⚠️  Appointment #{AppointmentId} not found, skipping", fu.AppointmentId);
-                            continue;
-                            }
-
-                        var (email, phone) = await contacts.GetPatientContactAsync(appt.PatientId, stoppingToken);
-                        var patientName = await contacts.GetPatientNameAsync(appt.PatientId, stoppingToken);
-                        var doctorName = await contacts.GetProviderNameAsync(appt.ProviderId, stoppingToken);
-
-                        bool emailSent = false, smsSent = false;
-
-                        if (!string.IsNullOrWhiteSpace(email))
-                            {
-                            var (subject, body) = FollowUpReminder_Patient(patientName, doctorName, fu.DueBy, fu.Reason);
-                            await sender.SendEmailAsync(email, subject, body, stoppingToken);
-                            emailSent = true;
-                            }
-
-                        if (!string.IsNullOrWhiteSpace(phone))
-                            {
-                            var sms = FollowUpReminder_SMS(patientName, doctorName, fu.DueBy);
-                            await sender.SendSmsAsync(phone, sms, stoppingToken);
-                            smsSent = true;
-                            }
-
-                        fu.MarkRemindedNow();
-                        await followUps.UpdateAsync(fu, stoppingToken);
-                        await uow.CommitAsync(stoppingToken);
-                        _remindersSent++;
-
-                        _logger.LogInformation(
-                            "   ✅ Reminder sent | Email: {Email} | SMS: {Sms}\n",
-                            emailSent ? "✓" : "✗",
-                            smsSent ? "✓" : "✗");
-                        }
-                    catch (Exception ex)
-                        {
-                        _remindersFailed++;
-                        _logger.LogError(
-                            "   ❌ Failed to send reminder for Follow-up #{FollowUpId}\n" +
-                            "      Error: {Error}\n",
-                            fu.Id, ex.Message);
-                        }
-                    }
-
-                if (pending.Any())
-                    {
-                    _logger.LogInformation(
-                        "📊 [REMINDER STATS] Sent: {Sent} | Failed: {Failed} | Total: ✅ {TotalSent} ❌ {TotalFailed}\n",
-                        pending.Count - _remindersFailed,
-                        _remindersFailed,
-                        _remindersSent,
-                        _remindersFailed);
+                    // One bad scan, such as a brief database outage, must not
+                    // stop reminders until the next restart.
+                    _logger.LogError(ex, "Follow-up reminder scan failed; retrying next interval");
                     }
                 }
             }
         catch (OperationCanceledException)
             {
-            _logger.LogInformation("\n🛑 FollowUpReminderWorker stopping gracefully...");
+            _logger.LogInformation("Follow-up reminder scan stopping");
             }
-        catch (Exception ex)
+        }
+
+    /// <summary>Queues a reminder for every follow-up due within the look-ahead window. Returns how many.</summary>
+    public async Task<int> ScanAsync(CancellationToken ct)
+        {
+        var now = _clock.GetUtcNow();
+        List<long> due;
+
+        using (var scope = _scopeFactory.CreateScope())
             {
-            _logger.LogCritical(ex, "\n💥 FATAL ERROR in FollowUpReminderWorker: {Error}", ex.Message);
+            var followUps = scope.ServiceProvider.GetRequiredService<IFollowUpRepository>();
+            due = (await followUps.GetPendingDueAsync(now.AddMinutes(_reminders.CurrentValue.LookAheadMinutes), ct))
+                .Select(f => f.Id)
+                .ToList();
             }
-        finally
+
+        var queued = 0;
+
+        foreach (var id in due)
             {
-            _logger.LogInformation(
-                "\n" +
-                "╔═══════════════════════════════════════════════════════════════╗\n" +
-                "║  🛑 FOLLOW-UP REMINDER WORKER STOPPED                        ║\n" +
-                "║  📊 Final Stats - Sent: {Sent,-40} ║\n" +
-                "║                   Failed: {Failed,-37} ║\n" +
-                "╚═══════════════════════════════════════════════════════════════╝",
-                _remindersSent, _remindersFailed);
+            using var scope = _scopeFactory.CreateScope();
+            var followUps = scope.ServiceProvider.GetRequiredService<IFollowUpRepository>();
+            var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            try
+                {
+                var requested = await uow.ExecuteInTransactionAsync(async token =>
+                {
+                    var followUp = await followUps.GetByIdAsync(id, token);
+                    return followUp?.RequestReminder(now) == true;
+                }, ct: ct);
+
+                if (requested) queued++;
+                }
+            catch (DbUpdateConcurrencyException)
+                {
+                _logger.LogDebug("Follow-up {FollowUpId} was handled by another instance", id);
+                }
             }
+
+        if (queued > 0) _logger.LogInformation("Queued {Count} follow-up reminder(s)", queued);
+        return queued;
         }
     }

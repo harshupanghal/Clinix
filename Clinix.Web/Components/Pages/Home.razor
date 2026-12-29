@@ -1,5 +1,7 @@
-﻿@page "/"
+@page "/"
 @attribute [AllowAnonymous]
+
+<PageTitle>Clinix – Hospital management</PageTitle>
 
 <div class="landing-page">
    
@@ -120,7 +122,7 @@
                         </svg>
                     </div>
                     <h3 class="feature-title">Secure Access</h3>
-                    <p class="feature-description">Role-based permissions for Admin, Doctor, Chemist, and Patient roles. Ensure data privacy and compliance.</p>
+                    <p class="feature-description">Role-based permissions for Admin, Doctor, Chemist, and Patient roles. Every action is checked on the server, not just hidden in the menu.</p>
                 </div>
 
               
@@ -132,7 +134,7 @@
                         </svg>
                     </div>
                     <h3 class="feature-title">Smart Recommendations</h3>
-                    <p class="feature-description">Symptom-based doctor matching using advanced keyword analysis. Connect patients with the right specialists.</p>
+                    <p class="feature-description">Symptom-based doctor matching using keyword matching. Connect patients with the right specialists.</p>
                 </div>
             </div>
         </div>
@@ -178,7 +180,7 @@
                             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                                 <path d="M10.97 4.97a.75.75 0 0 1 1.07 1.05l-3.99 4.99a.75.75 0 0 1-1.08.02L4.324 8.384a.75.75 0 1 1 1.06-1.06l2.094 2.093 3.473-4.425a.267.267 0 0 1 .02-.022z" />
                             </svg>
-                            Track health records
+                            Keep allergies and conditions up to date
                         </li>
                     </ul>
                 </div>
@@ -284,7 +286,7 @@
                 <p>Modern Hospital Management System</p>
             </div>
             <div class="footer-copy">
-                <p>&copy; 2025 Clinix HMS. All rights reserved.</p>
+                <p>&copy; @DateTime.Now.Year Clinix HMS. All rights reserved.</p>
             </div>
         </div>
     </footer>

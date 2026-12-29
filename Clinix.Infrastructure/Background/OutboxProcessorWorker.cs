@@ -73,7 +73,8 @@ public sealed class OutboxProcessorWorker : BackgroundService
             }
         }
 
-    private async Task ProcessBatchAsync(CancellationToken ct)
+    /// <summary>Claims and delivers one batch.</summary>
+    public async Task ProcessBatchAsync(CancellationToken ct)
         {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ClinixDbContext>();
@@ -87,6 +88,9 @@ public sealed class OutboxProcessorWorker : BackgroundService
         foreach (var message in claimed)
             {
             if (ct.IsCancellationRequested) break;
+
+            // A slow mail server can outlast the lease. Leave the rest for whoever claims them next.
+            if (message.LockedUntilUtc <= DateTime.UtcNow) break;
 
             // Committed per message: a failure late in the batch must not cause
             // already-delivered messages to be sent again on the next tick.
@@ -102,6 +106,12 @@ public sealed class OutboxProcessorWorker : BackgroundService
 
                 _logger.LogInformation(
                     "Outbox message {MessageId} ({Type}) delivered", message.Id, message.Type);
+                }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                // Shutting down is not a delivery failure. The lease expires and
+                // the message is picked up again after the restart.
+                throw;
                 }
             catch (Exception ex)
                 {
@@ -121,7 +131,11 @@ public sealed class OutboxProcessorWorker : BackgroundService
         var now = DateTime.UtcNow;
         var leaseUntil = now.Add(LeaseDuration);
 
+        // The isolation level is stated because SQL Server keeps it on a pooled
+        // connection: after a booking, which is serializable, this query could
+        // inherit that level, and READPAST is not allowed there.
         var sql = $@"
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             UPDATE TOP ({BatchSize}) m
             SET m.[LockedUntilUtc] = {{0}},
                 m.[LockedBy]       = {{1}}
@@ -146,7 +160,10 @@ public sealed class OutboxProcessorWorker : BackgroundService
         message.LockedUntilUtc = null;
         message.LockedBy = null;
 
-        if (message.AttemptCount >= MaxAttempts)
+        // Retrying cannot fix a message this build does not know how to route or read.
+        var isPermanent = ex is NotSupportedException or JsonException;
+
+        if (isPermanent || message.AttemptCount >= MaxAttempts)
             {
             message.DeadLetteredAtUtc = DateTime.UtcNow;
 
@@ -219,6 +236,14 @@ public sealed class OutboxProcessorWorker : BackgroundService
                 await HandleAsync<FollowUpCreated>(msg, handlers.HandleFollowUpCreatedAsync, ct);
                 break;
 
+            case nameof(FollowUpReminderDue):
+                await HandleAsync<FollowUpReminderDue>(msg, handlers.HandleFollowUpReminderDueAsync, ct);
+                break;
+
+            case nameof(FollowUpCompleted):
+                // Recorded for the event history; nobody is notified about it.
+                break;
+
             default:
                 // Unroutable: dead-letter rather than burn retries on it.
                 throw new NotSupportedException(
@@ -227,12 +252,12 @@ public sealed class OutboxProcessorWorker : BackgroundService
         }
 
     private static async Task HandleAsync<TEvent>(
-        OutboxMessage msg, Func<TEvent, CancellationToken, Task> handler, CancellationToken ct)
+        OutboxMessage msg, Func<TEvent, OutboxMessage, CancellationToken, Task> handler, CancellationToken ct)
         {
         var payload = JsonSerializer.Deserialize<TEvent>(msg.PayloadJson)
             ?? throw new InvalidOperationException(
                 $"Outbox message {msg.Id} payload does not deserialize to {typeof(TEvent).Name}.");
 
-        await handler(payload, ct);
+        await handler(payload, msg, ct);
         }
     }

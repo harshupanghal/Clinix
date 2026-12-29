@@ -9,6 +9,8 @@
     still compiles.
   -->
   <PropertyGroup>
+    <!-- .NET 10 is the current LTS release (.NET 9 went out of support in November 2026). -->
+    <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -18,15 +20,6 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
-  <!--
-    This machine (and many CI images) may not have the .NET 9 runtime installed.
-    Roll-forward lets net9.0 output run on a newer installed runtime instead of
-    failing to launch. Remove this once the target framework and the installed
-    runtime line up.
-  -->
-  <PropertyGroup>
-    <RollForward>Major</RollForward>
-  </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
