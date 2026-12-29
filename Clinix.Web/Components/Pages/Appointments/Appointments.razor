@@ -1,5 +1,6 @@
-﻿@page "/appointments/{Id:long}"
+@page "/appointments/{Id:long}"
 @attribute [Authorize]
+@using Clinix.Application.Common
 @using Clinix.Application.DTOs
 @using Clinix.Application.Interfaces
 @using Clinix.Domain.Enums
@@ -7,9 +8,13 @@
 @using Microsoft.AspNetCore.Components.Forms
 @inject IAppointmentAppService AppointmentService
 @inject IFollowUpAppService FollowUpService
+@inject IDoctorActionsAppService DoctorActions
 @inject ICurrentUserService CurrentUser
 @inject NavigationManager Navigation
+@inject ILogger<Appointments> Logger
 @rendermode InteractiveServer
+
+<PageTitle>Appointment – Clinix</PageTitle>
 
 <div class="appointment-details-page">
  
@@ -34,6 +39,10 @@
             </button>
         }
 
+        @if (_userInfo.IsFrontDesk)
+        {
+            <a class="btn btn-secondary" href="/front-desk">Front Desk</a>
+        }
         @if (_userInfo.Role == "Doctor")
         {
             <button class="btn btn-secondary" @onclick="@(() => Navigation.NavigateTo("/appointments/provider"))">
@@ -45,7 +54,18 @@
         }
     </div>
 
-    @if (!_authorized)
+    @if (!_loaded)
+    {
+        <div class="loading-container">
+            <div class="spinner-border text-primary" role="status"></div>
+            <p class="mt-3 text-muted">Loading appointment details...</p>
+        </div>
+    }
+    else if (_notFound)
+    {
+        <div class="alert alert-warning">This appointment does not exist.</div>
+    }
+    else if (!_authorized)
     {
         <div class="alert alert-danger">
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 16 16">
@@ -79,7 +99,6 @@
             <div class="card-body">
                 <div class="info-grid">
                     
-                    <!-- ✅ NEW: Show Patient Name instead of ID -->
                     <div class="info-item">
                         <span class="info-label">
                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
@@ -90,7 +109,6 @@
                         <span class="info-value">@Item.PatientName</span>
                     </div>
 
-                    <!-- ✅ NEW: Show Doctor Name instead of Provider ID -->
                     <div class="info-item">
                         <span class="info-label">
                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
@@ -122,6 +140,13 @@
                         </span>
                         <span class="info-value">@Item.End.LocalDateTime.ToString("MMM dd, yyyy hh:mm tt")</span>
                     </div>
+                    @if (Item.CheckedInAt is { } arrived)
+                    {
+                        <div class="info-item">
+                            <span class="info-label">Arrived</span>
+                            <span class="info-value">@arrived.LocalDateTime.ToString("hh:mm tt")</span>
+                        </div>
+                    }
 
                     <div class="info-item">
                         <span class="info-label">
@@ -163,7 +188,11 @@
             {
                 <div class="card-footer">
                     <div class="action-buttons">
-                        @if (_userInfo.Role == "Patient" && (Item.Status == AppointmentStatus.Pending || Item.Status == AppointmentStatus.Scheduled))
+                        @if (HasVisitRecord)
+                        {
+                            <a class="btn btn-primary" href="/appointments/@Item.Id/visit"><i class="bi bi-clipboard2-pulse me-2"></i>Visit record</a>
+                        }
+                        @if ((_userInfo.Role == "Patient" || _userInfo.IsFrontDesk) && Item.Status.BlocksSlot() && Item.Start > DateTimeOffset.Now)
                         {
                             <button class="btn btn-primary" @onclick="ToggleReschedule">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
@@ -181,9 +210,9 @@
                             </button>
                         }
                         
-                        @if (_userInfo.Role == "Doctor")
+                        @if (_userInfo.Role == "Doctor" && Item.Status.BlocksSlot())
                         {
-                            @if (Item.Status == AppointmentStatus.Pending || Item.Status == AppointmentStatus.Scheduled)
+                            @if (Item.Start > DateTimeOffset.Now)
                             {
                                 <button class="btn btn-primary" @onclick="ToggleReschedule">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
@@ -193,7 +222,13 @@
                                     Reschedule
                                 </button>
                             }
-                            @if (Item.Status == AppointmentStatus.Confirmed || Item.Status == AppointmentStatus.Scheduled)
+                            @if (Item.Start <= DateTimeOffset.Now)
+                            {
+                                <button class="btn btn-secondary" @onclick="NoShowAsync">
+                                    Patient Did Not Arrive
+                                </button>
+                            }
+                            @if (Item.Status.BlocksSlot())
                             {
                                 <button class="btn btn-success" @onclick="CompleteAsync">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
@@ -239,16 +274,7 @@
                             </label>
                             <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="RescheduleForm.Start" class="form-control" />
                         </div>
-                        <div class="form-group">
-                            <label class="form-label">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
-                                    <path d="M8 3.5a.5.5 0 0 0-1 0V9a.5.5 0 0 0 .252.434l3.5 2a.5.5 0 0 0 .496-.868L8 8.71V3.5z"/>
-                                    <path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16zm7-8A7 7 0 1 1 1 8a7 7 0 0 1 14 0z"/>
-                                </svg>
-                                New End Time
-                            </label>
-                            <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="RescheduleForm.End" class="form-control" />
-                        </div>
+                        <p class="form-text">The length of the appointment stays the same.</p>
                     </div>
                     <div class="action-buttons mt-3">
                         <button class="btn btn-primary" @onclick="DoRescheduleAsync">
@@ -429,7 +455,6 @@
     private class RescheduleFormModel 
     { 
         public DateTime Start = DateTime.Now.AddHours(1);
-        public DateTime End = DateTime.Now.AddHours(2);
     }
     
     private class CancelFormModel { public string? Reason; }
@@ -444,9 +469,11 @@
     private List<FollowUpDto>? Fus;
     private bool showReschedule, showCancel;
     private bool _authorized;
+    private bool _loaded;
+    private bool _notFound;
     private bool _canModify;
 
-    private CurrentUserInfo _userInfo = new(false, "", "", "");
+    private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
 
     private RescheduleFormModel RescheduleForm = new();
     private CancelFormModel CancelForm = new();
@@ -464,7 +491,18 @@
             return;
         }
 
-        await ReloadAsync();
+        try
+        {
+            await ReloadAsync();
+        }
+        catch (ForbiddenException)
+        {
+            _authorized = false;
+        }
+        finally
+        {
+            _loaded = true;
+        }
     }
 
     private async Task ReloadAsync()
@@ -473,26 +511,26 @@
         
         if (Item is null)
         {
-            Error = "Appointment not found.";
+            _notFound = true;
             return;
         }
 
         if (_userInfo.Role == "Patient")
         {
-            var patientId = long.TryParse(_userInfo.PatientId, out var pid) ? pid : 0L;
+            var patientId = _userInfo.PatientId is { } pid ? pid : 0L;
             _authorized = Item.PatientId == patientId;
             _canModify = _authorized;
         }
         else if (_userInfo.Role == "Doctor")
         {
-            var providerId = long.TryParse(_userInfo.ProviderId, out var pvid) ? pvid : 0L;
+            var providerId = _userInfo.ProviderId is { } pvid ? pvid : 0L;
             _authorized = Item.ProviderId == providerId;
             _canModify = _authorized;
         }
-        else if (_userInfo.Role == "Admin")
+        else if (_userInfo.IsFrontDesk)
         {
             _authorized = true;
-            _canModify = false;
+            _canModify = true;
         }
         else
         {
@@ -503,7 +541,6 @@
         if (_authorized && Item is not null)
         {
             RescheduleForm.Start = Item.Start.LocalDateTime;
-            RescheduleForm.End = Item.End.LocalDateTime;
             FollowUpForm.Due = DateTime.Now.AddDays(1);
             
             if (_userInfo.Role == "Doctor")
@@ -512,6 +549,11 @@
             }
         }
     }
+
+    // The front desk arranges visits but does not read medical records.
+    private bool HasVisitRecord => Item!.Status == AppointmentStatus.Completed
+        ? _userInfo.Role is Roles.Patient or Roles.Doctor or Roles.Admin
+        : _userInfo.Role == Roles.Doctor && Item.Status.BlocksSlot();
 
     private void ToggleReschedule() => showReschedule = !showReschedule;
     private void ToggleCancel() => showCancel = !showCancel;
@@ -522,15 +564,15 @@
         {
             var req = new RescheduleAppointmentRequest(
                 Id, 
-                new DateTimeOffset(RescheduleForm.Start, DateTimeOffset.Now.Offset), 
-                new DateTimeOffset(RescheduleForm.End, DateTimeOffset.Now.Offset)
+                ClinicTime.At(RescheduleForm.Start), 
+                ClinicTime.At(RescheduleForm.Start) + (Item!.End - Item.Start)
             );
             await AppointmentService.RescheduleAsync(req);
             await ReloadAsync();
             showReschedule = false;
             Error = null;
         }
-        catch (Exception ex) { Error = ex.Message; }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
     }
 
     private async Task DoCancelAsync()
@@ -543,7 +585,18 @@
             showCancel = false;
             Error = null;
         }
-        catch (Exception ex) { Error = ex.Message; }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
+    }
+
+    private async Task NoShowAsync()
+    {
+        try
+        {
+            await DoctorActions.MarkNoShowAsync(Id);
+            await ReloadAsync();
+            Error = null;
+        }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
     }
 
     private async Task CompleteAsync()
@@ -554,7 +607,7 @@
             await ReloadAsync();
             Error = null;
         } 
-        catch (Exception ex) { Error = ex.Message; }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
     }
 
     private async Task CreateFollowUpAsync()
@@ -563,7 +616,7 @@
         {
             var req = new CreateFollowUpRequest(
                 Id, 
-                new DateTimeOffset(FollowUpForm.Due, DateTimeOffset.Now.Offset), 
+                ClinicTime.At(FollowUpForm.Due), 
                 FollowUpForm.Reason
             );
             await FollowUpService.CreateAsync(req);
@@ -572,7 +625,7 @@
             FollowUpForm.Reason = null;
             Error = null;
         }
-        catch (Exception ex) { Error = ex.Message; }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
     }
 
     private async Task CompleteFollowUpAsync(long id)
@@ -583,7 +636,7 @@
             await ReloadAsync();
             Error = null;
         } 
-        catch (Exception ex) { Error = ex.Message; }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
     }
 
     private async Task CancelFollowUpAsync(long id)
@@ -594,7 +647,7 @@
             await ReloadAsync();
             Error = null;
         } 
-        catch (Exception ex) { Error = ex.Message; }
+        catch (Exception ex) { Error = UserMessage.For(ex, Logger); }
     }
 
     private string GetStatusColor(AppointmentStatus status) => status switch

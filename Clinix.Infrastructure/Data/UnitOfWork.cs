@@ -1,51 +1,35 @@
 using System.Data;
 using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Infrastructure.Persistence;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Clinix.Infrastructure.Data;
 
+/// <summary>
+/// Owns every commit in the application.
+///
+/// There is no public Begin/Commit pair on purpose: with connection retries on,
+/// EF Core only allows a transaction it can replay from the start, and
+/// <see cref="ExecuteInTransactionAsync"/> is the one shape that guarantees it.
+/// </summary>
 public class UnitOfWork : IUnitOfWork
     {
     private readonly ClinixDbContext _dbContext;
-    private IDbContextTransaction? _transaction;
 
     public UnitOfWork(ClinixDbContext dbContext) => _dbContext = dbContext;
 
-    public Task BeginTransactionAsync(CancellationToken ct = default)
-        => BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-
-    public async Task BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken ct = default)
+    public async Task SaveChangesAsync(CancellationToken ct = default)
         {
-        if (_transaction != null) return;
-        _transaction = await _dbContext.Database.BeginTransactionAsync(isolationLevel, ct);
-        }
-
-    public async Task CommitAsync(CancellationToken ct = default)
-        {
-        if (_transaction == null)
+        try
             {
             await _dbContext.SaveChangesAsync(ct);
-            return;
             }
-
-        await _dbContext.SaveChangesAsync(ct);
-        await _transaction.CommitAsync(ct);
-        await _transaction.DisposeAsync();
-        _transaction = null;
+        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+            {
+            throw new UniqueConstraintException(ex);
+            }
         }
-
-    public async Task RollbackAsync(CancellationToken ct = default)
-        {
-        if (_transaction == null) return;
-        await _transaction.RollbackAsync(ct);
-        await _transaction.DisposeAsync();
-        _transaction = null;
-        }
-
-    public Task SaveChangesAsync(CancellationToken ct = default)
-        => _dbContext.SaveChangesAsync(ct);
 
     public async Task<T> ExecuteInTransactionAsync<T>(
         Func<CancellationToken, Task<T>> operation,
@@ -57,27 +41,34 @@ public class UnitOfWork : IUnitOfWork
         // created and disposed within the delegate.
         var strategy = _dbContext.Database.CreateExecutionStrategy();
 
-        return await strategy.ExecuteAsync(async () =>
-        {
-            // A retry replays the delegate, so drop any entity state left over
-            // from a failed attempt before starting again.
-            _dbContext.ChangeTracker.Clear();
+        try
+            {
+            return await strategy.ExecuteAsync(async () =>
+            {
+                // Start from what the database says now. Under Blazor Server this
+                // context lives as long as the browser tab, so anything already
+                // tracked may be hours old.
+                _dbContext.ChangeTracker.Clear();
 
-            await using var transaction =
-                await _dbContext.Database.BeginTransactionAsync(isolationLevel, ct);
+                await using var transaction =
+                    await _dbContext.Database.BeginTransactionAsync(isolationLevel, ct);
 
-            _transaction = transaction;
-            try
-                {
                 var result = await operation(ct);
-                await _dbContext.SaveChangesAsync(ct);
+                await SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+
                 return result;
-                }
-            finally
-                {
-                _transaction = null;
-                }
-        });
+            });
+            }
+        finally
+            {
+            // Leave nothing behind: after a failure the tracked graph no longer
+            // matches the rolled-back database, and would poison the next save.
+            _dbContext.ChangeTracker.Clear();
+            }
         }
+
+    // 2601: duplicate key in a unique index. 2627: unique constraint violation.
+    private static bool IsUniqueViolation(DbUpdateException ex)
+        => ex.InnerException is SqlException { Number: 2601 or 2627 };
     }

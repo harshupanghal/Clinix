@@ -1,30 +1,34 @@
-﻿using Clinix.Application.Dtos;
 using Clinix.Application.Common;
+using Clinix.Application.Dtos;
 using Clinix.Application.Dtos.Patient;
 using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Interfaces.UserRepo;
 using Clinix.Application.Mappings;
+using Clinix.Application.Security;
 using Clinix.Domain.Common;
 using Clinix.Domain.Entities;
 using Clinix.Domain.Entities.ApplicationUsers;
 using Clinix.Domain.Interfaces;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Clinix.Application.Services;
 
 /// <summary>
-/// Handles registration and profile completion flows.
+/// Creates accounts: patient sign-up, and doctors and staff added by an administrator.
 /// </summary>
 public class RegistrationService : IRegistrationService
     {
+    private const string GenericError = "Something went wrong on our side. Please try again later.";
+    private const string DuplicateAccount = "That phone number or email address is already in use.";
+
     private readonly IUserRepository _userRepo;
     private readonly IPatientRepository _patientRepo;
     private readonly IDoctorRepository _doctorRepo;
     private readonly IStaffRepository _staffRepo;
-    private readonly IProviderRepository _providerRepo; 
+    private readonly IProviderRepository _providerRepo;
+    private readonly AccessGuard _guard;
     private readonly IUnitOfWork _uow;
     private readonly PasswordHasher<User> _passwordHasher = new();
     private readonly ILogger<RegistrationService> _logger;
@@ -34,7 +38,8 @@ public class RegistrationService : IRegistrationService
         IPatientRepository patientRepo,
         IDoctorRepository doctorRepo,
         IStaffRepository staffRepo,
-        IProviderRepository providerRepo, // NEW
+        IProviderRepository providerRepo,
+        AccessGuard guard,
         IUnitOfWork uow,
         ILogger<RegistrationService> logger)
         {
@@ -42,294 +47,155 @@ public class RegistrationService : IRegistrationService
         _patientRepo = patientRepo;
         _doctorRepo = doctorRepo;
         _staffRepo = staffRepo;
-        _providerRepo = providerRepo; // NEW
+        _providerRepo = providerRepo;
+        _guard = guard;
         _uow = uow;
         _logger = logger;
         }
 
+    /// <summary>Self-service sign-up. The one flow here that needs no signed-in user.</summary>
+    public Task<Result> RegisterPatientAsync(RegisterPatientRequest request, CancellationToken ct = default)
+        => CreateAccountAsync(
+            request.FullName, request.Email, request.Phone, request.Password, Roles.Patient, createdBy: "self",
+            (user, token) => _patientRepo.AddAsync(PatientMappers.CreateFrom(user, request), token),
+            "Registration successful. Please login to continue.", ct);
 
-    /// <summary>
-    /// Registers a patient (creates User row). Password is hashed server-side.
-    /// </summary>
-    public async Task<Result> RegisterPatientAsync(RegisterPatientRequest request, string createdBy, CancellationToken ct = default)
+    public async Task<Result<long>> RegisterWalkInAsync(WalkInPatientRequest request, CancellationToken ct = default)
         {
-        if (request is null)
-            return Result.Failure("Invalid request.");
+        var actor = await _guard.RequireFrontDeskAsync(ct);
 
-        if (string.IsNullOrWhiteSpace(request.FullName) ||
-            string.IsNullOrWhiteSpace(request.Phone) ||
-            string.IsNullOrWhiteSpace(request.Password))
-            return Result.Failure("FullName, phone and password are required.");
+        if (request.DateOfBirth > DateTime.Today) return Result<long>.Failure("Date of birth cannot be in the future.");
+        if (request.DateOfBirth < DateTime.Today.AddYears(-130)) return Result<long>.Failure("Check the date of birth.");
+        if (request.Gender is not (null or "" or "Male" or "Female" or "Other"))
+            return Result<long>.Failure("Gender must be Male, Female or Other.");
 
-        var normalizedPhone = NormalizePhone(request.Phone);
-        if (string.IsNullOrEmpty(normalizedPhone))
-            return Result.Failure("Invalid phone number.");
+        var email = request.Email?.Trim() ?? string.Empty;
+        if (email.Length > 0 && !System.Net.Mail.MailAddress.TryCreate(email, out _))
+            return Result<long>.Failure("Enter a valid email address, or leave it empty.");
 
-        try
+        // Random and thrown away: the account exists, but no one knows its password.
+        var unknowable = $"{Guid.NewGuid():N}{Guid.NewGuid():N}aA1!";
+
+        Patient? patient = null;
+        var result = await CreateAccountAsync(
+            request.FullName, email, request.Phone, unknowable, Roles.Patient, actor.Name,
+            (user, token) =>
             {
-            var existing = await _userRepo.GetByPhoneAsync(normalizedPhone, ct);
-            if (existing != null)
-                return Result.Failure("Phone number already in use.");
+                patient = PatientMappers.CreateFrom(user, new RegisterPatientRequest());
+                patient.DateOfBirth = request.DateOfBirth;
+                patient.Gender = string.IsNullOrEmpty(request.Gender) ? null : request.Gender;
+                return _patientRepo.AddAsync(patient, token);
+            },
+            "Patient registered.", ct);
 
-            var emailNormalized = request.Email?.Trim();
-
-            var user = UserMappers.CreateForRole(
-                fullName: request.FullName.Trim(),
-                email: emailNormalized ?? string.Empty,
-                Phone: normalizedPhone,
-                role: "Patient",
-                createdBy: createdBy
-            );
-
-            user.PasswordHash = _passwordHasher.HashPassword(user, request.Password);
-            user.CreatedBy = createdBy;
-            user.UpdatedBy = createdBy;
-            user.IsProfileCompleted = false;
-
-            await _uow.BeginTransactionAsync(ct);
-            try
-                {
-                await _userRepo.AddAsync(user, ct);
-                await _uow.SaveChangesAsync(ct); // ensure user.Id exists in DB
-
-                var patient = PatientMappers.CreateFrom(user, request);
-                await _patientRepo.AddAsync(patient, ct);
-
-                await _uow.CommitAsync(ct);
-
-                _logger.LogInformation("New patient registered. Phone={Phone} UserId={UserId} PatientId={PatientId}",
-                    Pii.Phone(normalizedPhone), user.Id, patient.PatientId);
-
-                return Result.Success("Registration successful. Please login to continue.");
-                }
-            catch (DbUpdateException dbEx)
-                {
-                await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while registering user with phone {Phone}", Pii.Phone(normalizedPhone));
-                return Result.Failure("A database error occurred while registering.");
-                }
-
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "Unexpected error while registering patient with phone {Phone}", Pii.Phone(request.Phone));
-            return Result.Failure("An error occurred while registering. Please try again later.");
-            }
+        return result.IsSuccess ? Result<long>.Success(patient!.PatientId) : Result<long>.Failure(result.Error!);
         }
 
-
-    public async Task<Result> CreateStaffAsync(CreateStaffRequest request, string createdBy, CancellationToken ct = default)
+    public async Task<Result> CreateStaffAsync(CreateStaffRequest request, CancellationToken ct = default)
         {
-        if (request is null)
-            return Result.Failure("Invalid request.");
+        var admin = await _guard.RequireAdminAsync(ct);
 
-        if (string.IsNullOrWhiteSpace(request.FullName) || string.IsNullOrWhiteSpace(request.Phone) ||
-            string.IsNullOrWhiteSpace(request.Password) || string.IsNullOrWhiteSpace(request.Position))
-            return Result.Failure("FullName, phone, password and position are required.");
+        // The position becomes a role at sign-in, so it must be one we know.
+        if (!Roles.StaffPositions.Contains(request.Position))
+            return Result.Failure($"Position must be one of: {string.Join(", ", Roles.StaffPositions)}.");
 
-        var normalizedPhone = NormalizePhone(request.Phone);
-        if (normalizedPhone == null)
-            return Result.Failure("Invalid phone number.");
-
-        try
-            {
-            if (await _userRepo.GetByPhoneAsync(normalizedPhone, ct) != null)
-                return Result.Failure("Phone Number already in use. Try a different one.");
-
-            var user = UserMappers.CreateForRole(request.FullName.Trim(), request.Email?.Trim() ?? string.Empty, normalizedPhone, role: "Staff", createdBy);
-            user.PasswordHash = _passwordHasher.HashPassword(user, request.Password);
-            user.CreatedBy = createdBy;
-
-            await _uow.BeginTransactionAsync(ct);
-            try
-                {
-                await _userRepo.AddAsync(user, ct);
-                var staff = StaffMappers.CreateFrom(user, request);
-                await _staffRepo.AddAsync(staff, ct);
-                await _uow.CommitAsync(ct);
-
-                _logger.LogInformation("New staff created. Phone={Phone}", Pii.Phone(request.Phone));
-                return Result.Success("Staff created successfully.");
-                }
-            catch (DbUpdateException dbEx)
-                {
-                await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while creating staff with phone {Phone}", Pii.Phone(normalizedPhone));
-                return Result.Failure("A database error occurred while creating the staff.");
-                }
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "Unexpected error while creating staff with phone {Phone}", Pii.Phone(request.Phone));
-            return Result.Failure("An error occurred. Please try again later.");
-            }
+        return await CreateAccountAsync(
+            request.FullName, request.Email, request.Phone, request.Password, Roles.Staff, admin.Name,
+            (user, token) => _staffRepo.AddAsync(StaffMappers.CreateFrom(user, request), token),
+            "Staff created successfully.", ct);
         }
 
-    public async Task<Result> CompletePatientProfileAsync(CompletePatientProfileRequest request, string updatedBy, CancellationToken ct = default)
+    public async Task<Result> CreateDoctorAsync(CreateDoctorRequest request, CancellationToken ct = default)
         {
-        if (request is null)
-            return Result.Failure("Invalid request.");
+        var admin = await _guard.RequireAdminAsync(ct);
 
-        var user = await _userRepo.GetByIdAsync(request.UserId, ct);
-        if (user == null)
-            return Result.Failure("User not found.");
+        if (string.IsNullOrWhiteSpace(request.Specialty))
+            return Result.Failure("Specialty is required, because patients find doctors by it.");
+        if (request.ConsultationFee < 0 || request.ExperienceYears < 0)
+            return Result.Failure("Fee and experience cannot be negative.");
 
-        try
+        var workingDays = (request.Schedules ?? []).Where(d => d.IsAvailable).ToList();
+        if (workingDays.Count == 0)
+            return Result.Failure("Select at least one working day.");
+        if (workingDays.Any(d => d.EndTime <= d.StartTime))
+            return Result.Failure("On every working day the end time must be after the start time.");
+
+        return await CreateAccountAsync(
+            request.FullName, request.Email, request.Phone, request.Password, Roles.Doctor, admin.Name,
+            async (user, token) =>
             {
-            var existingPatient = await _patientRepo.GetByUserIdAsync(user.Id, ct);
-            if (existingPatient != null)
-                return Result.Failure("Profile already completed.");
+                var provider = new Provider(
+                    user.FullName,
+                    request.Specialty.Trim(),
+                    GenerateTagsFromSpecialty(request.Specialty.Trim()),
+                    DateTime.Today.Add(workingDays.Min(d => d.StartTime)),
+                    DateTime.Today.Add(workingDays.Max(d => d.EndTime)));
 
-            var patient = new Patient
-                {
-                UserId = user.Id,
-                DateOfBirth = request.DateOfBirth,
-                Gender = request.Gender,
-                BloodGroup = request.BloodGroup,
-                EmergencyContactName = request.EmergencyContactName,
-                EmergencyContactNumber = request.EmergencyContactNumber,
-                KnownAllergies = request.KnownAllergies,
-                ExistingConditions = request.ExistingConditions,
-                CreatedBy = updatedBy,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                RegisteredAt = DateTime.UtcNow,
-                };
+                await _providerRepo.AddAsync(provider, token);
 
-            await _uow.BeginTransactionAsync(ct);
-            try
-                {
-                await _patientRepo.AddAsync(patient, ct);
+                // Flush inside the transaction so the identity value exists
+                // before it is assigned to Doctor.ProviderId.
+                await _uow.SaveChangesAsync(token);
 
-                // mark user's profile as completed
-                user.IsProfileCompleted = true;
-                user.UpdatedAt = DateTime.UtcNow;
-                user.UpdatedBy = updatedBy;
-                await _userRepo.UpdateAsync(user, ct);
-
-                await _uow.CommitAsync(ct);
-                _logger.LogInformation("Patient profile completed for user {UserId}", user.Id);
-                return Result.Success("Profile updated successfully.");
-                }
-            catch (DbUpdateException dbEx)
-                {
-                await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while completing profile for user {UserId}", user.Id);
-                return Result.Failure("Could not complete profile due to a database error.");
-                }
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "Unexpected error while completing profile for user {UserId}", request.UserId);
-            return Result.Failure("An error occurred while saving profile. Please try again later.");
-            }
-        }
-
-    /// <summary>
-    /// Simple phone normalizer: removes spaces, parentheses and dashes. Keeps leading + if present.
-    /// </summary>
-    private static string NormalizePhone(string phone)
-        {
-        if (string.IsNullOrWhiteSpace(phone))
-            return string.Empty;
-
-        var trimmed = phone.Trim();
-        var keepPlus = trimmed.StartsWith("+");
-        var digitsOnly = new string(trimmed.Where(c => char.IsDigit(c)).ToArray());
-        if (string.IsNullOrEmpty(digitsOnly))
-            return string.Empty;
-
-        return keepPlus ? "+" + digitsOnly : digitsOnly;
-        }
-
-    public async Task<Result> CreateDoctorAsync(CreateDoctorRequest request, string createdBy, CancellationToken ct = default)
-        {
-        if (request is null)
-            return Result.Failure("Invalid request.");
-
-        if (string.IsNullOrWhiteSpace(request.FullName) || string.IsNullOrWhiteSpace(request.Phone) || string.IsNullOrWhiteSpace(request.Password))
-            return Result.Failure("FullName, phone and password are required.");
-
-        var normalizedPhone = NormalizePhone(request.Phone);
-        if (normalizedPhone == null)
-            return Result.Failure("Invalid phone number.");
-
-        try
-            {
-            if (await _userRepo.GetByPhoneAsync(normalizedPhone, ct) != null)
-                return Result.Failure("Phone Number already in use. Try a different one.");
-
-            var user = UserMappers.CreateForRole(request.FullName.Trim(), request.Email?.Trim() ?? string.Empty, normalizedPhone, role: "Doctor", createdBy);
-            user.PasswordHash = _passwordHasher.HashPassword(user, request.Password);
-            user.CreatedBy = createdBy;
-
-            await _uow.BeginTransactionAsync(ct);
-            try
-                {
-                await _userRepo.AddAsync(user, ct);
-                var doctor = DoctorMappers.CreateFrom(user, request);
-                await _doctorRepo.AddAsync(doctor, ct);
-
-                var provider = await CreateProviderFromDoctor(doctor, request, ct);
+                var doctor = DoctorMappers.CreateFrom(user, request, admin.Name);
                 doctor.ProviderId = provider.Id;
-                await _doctorRepo.UpdateAsync(doctor, ct);
-
-                await _uow.CommitAsync(ct);
-
-                _logger.LogInformation("New doctor created. UserId: {UserId}, ProviderId: {ProviderId}", user.Id, provider.Id);
-                return Result.Success("Doctor added successfully.");
-                }
-            catch (DbUpdateException dbEx)
-                {
-                await _uow.RollbackAsync(ct);
-                _logger.LogError(dbEx, "DB error while creating doctor with phone {Phone}", Pii.Phone(normalizedPhone));
-                return Result.Failure("A database error occurred while creating the doctor.");
-                }
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "Unexpected error while creating doctor with phone {Phone}", Pii.Phone(request.Phone));
-            return Result.Failure("An error occurred. Please try again later.");
-            }
+                await _doctorRepo.AddAsync(doctor, token);
+            },
+            "Doctor added successfully.", ct);
         }
 
-    private async Task<Provider> CreateProviderFromDoctor(Doctor doctor, CreateDoctorRequest request, CancellationToken ct)
+    /// <summary>
+    /// Creates a login and its role-specific profile in one transaction, so a
+    /// failure part-way never leaves an account without its profile.
+    /// </summary>
+    private async Task<Result> CreateAccountAsync(
+        string? fullName, string? email, string? phone, string? password, string role, string createdBy,
+        Func<User, CancellationToken, Task> addProfile, string successMessage, CancellationToken ct)
         {
-      
-        var schedules = request.Schedules?.Where(s => s.IsAvailable).ToList();
+        if (string.IsNullOrWhiteSpace(fullName)) return Result.Failure("Full name is required.");
+        if (fullName.Trim().Length > 100) return Result.Failure("Full name cannot be longer than 100 characters.");
 
-        TimeSpan earliestStart = new TimeSpan(9, 0, 0); 
-        TimeSpan latestEnd = new TimeSpan(17, 0, 0);   
+        var normalizedPhone = PhoneNumbers.Normalize(phone);
+        if (!PhoneNumbers.IsValid(normalizedPhone)) return Result.Failure("Enter a phone number with 10 to 15 digits.");
 
-        if (schedules?.Any() == true)
+        if (PasswordPolicy.Validate(password) is { } weakness) return Result.Failure(weakness);
+
+        try
             {
-            earliestStart = schedules.Min(s => s.StartTime);
-            latestEnd = schedules.Max(s => s.EndTime);
+            var userId = await _uow.ExecuteInTransactionAsync(async token =>
+            {
+                if (await _userRepo.GetByPhoneAsync(normalizedPhone, token) is not null) return 0;
+                if (await _userRepo.GetByEmailAsync(email ?? string.Empty, token) is not null) return 0;
+
+                var user = UserMappers.CreateForRole(fullName, email ?? string.Empty, normalizedPhone, role, createdBy);
+                user.UpdatedBy = createdBy;
+                user.PasswordHash = _passwordHasher.HashPassword(user, password!);
+
+                await _userRepo.AddAsync(user, token);
+                await _uow.SaveChangesAsync(token);
+                await addProfile(user, token);
+
+                return user.Id;
+            }, ct: ct);
+
+            if (userId == 0) return Result.Failure(DuplicateAccount);
+
+            _logger.LogInformation("Created {Role} account {UserId}", role, userId);
+            return Result.Success(successMessage);
             }
-
-        var startDateTime = DateTime.Today.Add(earliestStart);
-        var endDateTime = DateTime.Today.Add(latestEnd);
-
-        var tags = GenerateTagsFromSpecialty(request.Specialty);
-
-        var provider = new Provider(
-            doctor.User.FullName,
-            request.Specialty ?? "General",
-            tags,
-            startDateTime,
-            endDateTime
-        );
-
-        await _providerRepo.AddAsync(provider, ct);
-
-        // Flush inside the caller's transaction so the identity value exists
-        // before it is assigned to Doctor.ProviderId.
-        await _uow.SaveChangesAsync(ct);
-
-        return provider;
+        catch (UniqueConstraintException)
+            {
+            // Two sign-ups raced past the check above; the index let one through.
+            return Result.Failure(DuplicateAccount);
+            }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            _logger.LogError(ex, "Could not create {Role} account for {Phone}", role, Pii.Phone(normalizedPhone));
+            return Result.Failure(GenericError);
+            }
         }
 
-    private string GenerateTagsFromSpecialty(string? specialty)
+    private static string GenerateTagsFromSpecialty(string? specialty)
         {
         if (string.IsNullOrWhiteSpace(specialty)) return "";
 

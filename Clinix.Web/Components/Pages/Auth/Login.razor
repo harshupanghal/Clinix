@@ -1,10 +1,11 @@
-﻿@page "/login"
+@page "/login"
 @attribute [AllowAnonymous]
-@using System.Security.Claims
+@using Blazored.FluentValidation
+@using Clinix.Web.Security
 @using Microsoft.AspNetCore.Authentication
-@inject ILogger<Login> Logger
-@inject Application.Interfaces.Functionalities.IAuthenticationService _authService
-@inject Blazored.Toast.Services.IToastService ToastService
+@inject Application.Interfaces.Functionalities.IAuthenticationService Authentication
+
+<PageTitle>Sign in – Clinix</PageTitle>
 
 <div class="login-page">
     <div class="login-container">
@@ -15,9 +16,22 @@
             <p class="brand-tagline">Welcome back! Please sign in to continue.</p>
         </div>
 
-        <EditForm Model="_model" OnValidSubmit="HandleLogin" FormName="Login-Form" class="login-form">
-            <DataAnnotationsValidator />
+        <EditForm Model="Input" OnValidSubmit="HandleLogin" FormName="Login-Form" class="login-form">
+            <FluentValidationValidator />
             <ValidationSummary class="validation-summary" />
+
+            @if (_error is not null)
+            {
+                <div class="alert alert-danger" role="alert">@_error</div>
+            }
+            else if (Registered)
+            {
+                <div class="alert alert-success" role="status">Your account is ready. Please sign in.</div>
+            }
+            else if (PasswordChanged)
+            {
+                <div class="alert alert-success" role="status">Your password was changed. Please sign in again.</div>
+            }
 
             <div class="form-group">
                 <label for="phone" class="form-label">
@@ -32,8 +46,8 @@
                     </svg>
                     <InputText id="phone" 
                                class="form-control" 
-                               placeholder="Enter your phone number" 
-                               @bind-Value="_model.Phone" />
+                               type="tel" autocomplete="username" placeholder="Enter your phone number" 
+                               @bind-Value="Input.Phone" />
                 </div>
             </div>
 
@@ -51,37 +65,26 @@
                     <InputText id="password" 
                                type="password" 
                                class="form-control" 
-                               placeholder="Enter your password" 
-                               @bind-Value="_model.Password" />
+                               autocomplete="current-password" placeholder="Enter your password" 
+                               @bind-Value="Input.Password" />
                 </div>
             </div>
 
             <div class="remember-me-container">
                 <label class="remember-me-label">
-                    <InputCheckbox id="remember" class="remember-checkbox" @bind-Value="_model.RememberMe" />
+                    <InputCheckbox id="remember" class="remember-checkbox" @bind-Value="Input.RememberMe" />
                     <span class="remember-text">Keep me signed in</span>
                 </label>
             </div>
 
             <button type="submit" 
-                    class="btn btn-primary btn-lg submit-button" 
-                    disabled="@_isLoading">
-                @if (_isLoading)
-                {
-                    <span class="button-content">
-                        <span class="spinner-border spinner-border-sm" role="status"></span>
-                        <span>Signing in...</span>
-                    </span>
-                }
-                else
-                {
+                    class="btn btn-primary btn-lg submit-button">
                     <span class="button-content">
                         <span>Sign In</span>
                         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16">
                             <path fill-rule="evenodd" d="M1 8a.5.5 0 0 1 .5-.5h11.793l-3.147-3.146a.5.5 0 0 1 .708-.708l4 4a.5.5 0 0 1 0 .708l-4 4a.5.5 0 0 1-.708-.708L13.293 8.5H1.5A.5.5 0 0 1 1 8z"/>
                         </svg>
                     </span>
-                }
             </button>
 
             <div class="register-link">
@@ -331,60 +334,64 @@
 
 @code {
     [SupplyParameterFromForm]
-    private LoginModel _model { get; set; } = new();
+    private LoginModel Input { get; set; } = default!;
 
-    private bool _isLoading;
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    [SupplyParameterFromQuery]
+    private bool Registered { get; set; }
+
+    [SupplyParameterFromQuery]
+    private bool PasswordChanged { get; set; }
 
     [CascadingParameter]
     public HttpContext HttpContext { get; set; } = default!;
 
+    private string? _error;
+
+    protected override void OnInitialized() => Input ??= new();
+
+    // Rendered on the server without a live connection, because only a normal
+    // HTTP response can set the auth cookie.
     private async Task HandleLogin()
     {
-        _isLoading = true;
+        var result = await Authentication.ValidateCredentialsAsync(
+            Input.Phone, Input.Password, HttpContext.RequestAborted);
 
-        try
+        if (!result.IsSuccess)
         {
-            var result = await _authService.ValidateCredentialsAsync(_model.Phone, _model.Password);
-
-            if (!result.IsSuccess)
-            {
-                ToastService.ShowError(result.Error ?? "Invalid credentials");
-                _isLoading = false;
-                return;
-            }
-
-            var user = new BlazorAuthNoIdentity.LoggedInUserModel(
-                result.UserId ?? 0,
-                result.Fullname ?? string.Empty,
-                result.Email ?? string.Empty,
-                result.Phone ?? string.Empty,
-                result.Role ?? string.Empty
-            );
-
-            var claims = user.ToClaims();
-            const string AuthScheme = "clx-auth";
-
-            var identity = new ClaimsIdentity(claims, AuthScheme);
-            var principal = new ClaimsPrincipal(identity);
-
-            var props = new AuthenticationProperties
-            {
-                IsPersistent = _model.RememberMe,
-                ExpiresUtc = DateTimeOffset.UtcNow.AddHours(_model.RememberMe ? 72 : 8)
-            };
-
-            await HttpContext.SignInAsync(AuthScheme, principal, props);
-
-            Logger.LogInformation("Login successful for {User}", _model.Phone);
-            ToastService.ShowSuccess("Login successful! Redirecting...");
-
-            HttpContext.Response.Redirect("/", false);
+            _error = result.Error;
+            return;
         }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Error during login for {User}", _model.Phone);
-            ToastService.ShowError("Unexpected error occurred. Try again.");
-            _isLoading = false;
-        }
+
+        await HttpContext.SignInAsync(
+            AuthConstants.Scheme,
+            AuthConstants.CreatePrincipal(result),
+            new AuthenticationProperties
+            {
+                IsPersistent = Input.RememberMe,
+                ExpiresUtc = DateTimeOffset.UtcNow.AddHours(Input.RememberMe ? 72 : 8)
+            });
+
+        HttpContext.Response.Redirect(IsLocal(ReturnUrl) ? ReturnUrl! : LandingPageFor(result.Position ?? result.Role));
     }
+
+    /// <summary>Only paths on this site. Anything else would make the sign-in page an open redirect.</summary>
+    private static bool IsLocal(string? url)
+        => !string.IsNullOrEmpty(url)
+           && url[0] == '/'
+           && (url.Length == 1 || (url[1] != '/' && url[1] != '\\'))
+           && !url.Any(char.IsControl);
+
+    private static string LandingPageFor(string? role) => role switch
+    {
+        Roles.Patient => "/patient/dashboard",
+        Roles.Doctor => "/appointments/provider",
+        Roles.Receptionist => "/front-desk",
+        Roles.Chemist => "/pharmacy",
+        Roles.Staff => "/inventory",
+        Roles.Admin => "/admin/master-schedule",
+        _ => "/"
+    };
 }

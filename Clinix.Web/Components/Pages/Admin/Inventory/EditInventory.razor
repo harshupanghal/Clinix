@@ -1,4 +1,4 @@
-﻿@page "/inventory/edit/{ItemId:int}"
+@page "/inventory/edit/{ItemId:int}"
 @attribute [Authorize(Roles = "Admin, Chemist")] 
 @rendermode InteractiveServer
 @using Clinix.Application.Interfaces
@@ -9,6 +9,9 @@
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
 @inject IJSRuntime Js
+@inject ILogger<EditInventory> Logger
+
+<PageTitle>Edit inventory item – Clinix</PageTitle>
 
 <div class="edit-inventory-page">
    
@@ -300,7 +303,6 @@
 
 @code {
     [Parameter] public int ItemId { get; set; }
-    [SupplyParameterFromForm]
     private InventoryItem? _model { get; set; } =  new ();
     private bool _isLoading;
     private string? _error;
@@ -325,7 +327,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = UserMessage.For(ex, Logger);
         }
     }
 
@@ -346,7 +348,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = UserMessage.For(ex, Logger);
         }
         finally
         {

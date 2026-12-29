@@ -1,0 +1,98 @@
+# The whole application on one server: HTTPS proxy, web app and database.
+# Copy .env.example to .env, fill it in, then: docker compose up -d --build
+name: clinix
+
+services:
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  app:
+    build: .
+    image: clinix-web
+    restart: unless-stopped
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      ConnectionStrings__ClinixConnection: >-
+        Server=db;Database=ClinixDb;User Id=clinix_app;Password=${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env};Encrypt=True;TrustServerCertificate=True
+      # The proxy is the only way in, so its forwarded address and scheme are trusted.
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      # localhost is for the container's own health probe.
+      AllowedHosts: ${DOMAIN};localhost
+      # The clinic's time zone. Opening hours and slots are in this zone.
+      TZ: ${TZ:-Asia/Kolkata}
+      SeedAdmin__Name: ${ADMIN_NAME:-Administrator}
+      SeedAdmin__Email: ${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}
+      SeedAdmin__Phone: ${ADMIN_PHONE:?Set ADMIN_PHONE in .env}
+      SeedAdmin__Password: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      Seeding__Enabled: ${DEMO_DATA:-false}
+      Seeding__DefaultUserPassword: ${DEMO_USER_PASSWORD:-}
+      Notifications__Enabled: ${NOTIFICATIONS_ENABLED:-false}
+      Notifications__AppBaseUrl: https://${DOMAIN}
+      Notifications__DefaultCountryCode: ${DEFAULT_COUNTRY_CODE:-+91}
+      Notifications__Smtp__Host: ${SMTP_HOST:-}
+      Notifications__Smtp__Port: ${SMTP_PORT:-587}
+      Notifications__Smtp__User: ${SMTP_USER:-}
+      Notifications__Smtp__Password: ${SMTP_PASSWORD:-}
+      Notifications__Smtp__FromEmail: ${SMTP_FROM:-noreply@clinix.local}
+      Notifications__Twilio__AccountSid: ${TWILIO_ACCOUNT_SID:-}
+      Notifications__Twilio__AuthToken: ${TWILIO_AUTH_TOKEN:-}
+      Notifications__Twilio__FromPhone: ${TWILIO_FROM_PHONE:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Runs once per start: creates the database and a login that owns only that
+  # database, so the app never connects as the server administrator.
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SQLCMDPASSWORD: ${DB_SA_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    volumes:
+      - ./deploy/init-db.sql:/init-db.sql:ro
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-S", "db", "-U", "sa", "-i", "/init-db.sql"]
+
+  # Not published to the host: only the app can reach it.
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      # Express is free for production use. It limits each database to 10 GB.
+      MSSQL_PID: ${MSSQL_PID:-Express}
+      MSSQL_SA_PASSWORD: ${DB_SA_PASSWORD:?Set DB_SA_PASSWORD in .env}
+      MSSQL_MEMORY_LIMIT_MB: ${DB_MEMORY_MB:-1536}
+    volumes:
+      - db-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -Q 'SELECT 1' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 12
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:

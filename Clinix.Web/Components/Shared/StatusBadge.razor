@@ -1,0 +1,17 @@
+@using Clinix.Domain.Enums
+
+<span class="badge badge-@Color">@(Status == AppointmentStatus.NoShow ? "No show" : Status.ToString())</span>
+
+@code {
+    [Parameter, EditorRequired] public AppointmentStatus Status { get; set; }
+
+    private string Color => Status switch
+    {
+        AppointmentStatus.Pending => "warning",
+        AppointmentStatus.Confirmed => "info",
+        AppointmentStatus.Scheduled => "primary",
+        AppointmentStatus.Completed => "success",
+        AppointmentStatus.Cancelled or AppointmentStatus.Rejected => "danger",
+        _ => "secondary"
+    };
+}

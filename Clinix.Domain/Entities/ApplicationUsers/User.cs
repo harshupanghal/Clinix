@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace Clinix.Domain.Entities.ApplicationUsers;
 
@@ -10,6 +10,19 @@ public class User
     public string Phone { get; set; } = null!;
     public string PasswordHash { get; set; } = null!;
     public string Role { get; set; } = null!; // "Admin","Patient","Doctor","Chemist","Receptionist
+
+    /// <summary>
+    /// Changes whenever existing sessions must end (password change, role change,
+    /// deactivation). The auth cookie carries a copy and is rejected on mismatch.
+    /// </summary>
+    public string SecurityStamp { get; set; } = NewSecurityStamp();
+
+    public int FailedLoginCount { get; set; }
+
+    public DateTime? LockoutEndUtc { get; set; }
+
+    public static string NewSecurityStamp() => Guid.NewGuid().ToString("N");
+
     public bool IsDeleted { get; set; } = false;
     public bool IsProfileCompleted { get; set; } = false;
     public string? CreatedBy { get; set; }

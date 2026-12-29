@@ -1,0 +1,171 @@
+@page "/pharmacy/{VisitId:long}"
+@attribute [Authorize(Roles = "Admin,Chemist")]
+@rendermode InteractiveServer
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
+@inject IPharmacyService PharmacyDesk
+@inject ILogger<Dispense> Logger
+
+<PageTitle>Hand out medicines – Clinix</PageTitle>
+
+<div class="clinic-page">
+    <a class="small text-decoration-none" href="/pharmacy"><i class="bi bi-arrow-left"></i> Pharmacy</a>
+    <h1 class="h3 mb-4">Hand out medicines</h1>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+    @if (_done is not null)
+    {
+        <div class="alert alert-success" role="status">@_done</div>
+    }
+
+    @if (_loading)
+    {
+        <div class="text-center py-5"><div class="spinner-border text-primary" role="status"></div></div>
+    }
+    else if (_prescription is { } p)
+    {
+        <div class="card mb-4">
+            <div class="card-body">
+                <h2 class="h5 mb-1">@p.PatientName</h2>
+                <div class="text-muted">@(p.PatientAge is { } age ? $"{age} years · " : "")@p.PatientPhone</div>
+                <div class="text-muted small">Prescribed by @p.DoctorName on @p.PrescribedAt.LocalDateTime.ToString("dd MMMM yyyy")</div>
+                <div class="alert @(string.IsNullOrWhiteSpace(p.KnownAllergies) ? "alert-info" : "alert-danger") mt-3 mb-0">
+                    <strong>Allergies:</strong> @(string.IsNullOrWhiteSpace(p.KnownAllergies) ? "None recorded. Ask the patient." : p.KnownAllergies)
+                </div>
+            </div>
+        </div>
+
+        @foreach (var item in p.Medicines)
+        {
+            var line = _lines[item.Id];
+            <div class="card mb-3 dispense-line" @key="item.Id">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between flex-wrap gap-2">
+                        <div>
+                            <strong>@item.Medicine</strong>
+                            <div>@item.Dosage@(item.Days is { } days ? $", for {days} days" : "")</div>
+                            <div class="text-muted small">@item.Instructions</div>
+                        </div>
+                        <div class="text-end">
+                            @if (item.Remaining == 0)
+                            {
+                                <span class="badge badge-@(item.IsClosed ? "secondary" : "success")">@(item.IsClosed ? "Closed" : "Handed out")</span>
+                            }
+                            <div class="small text-muted">@item.DispensedQuantity of @item.Quantity handed out</div>
+                        </div>
+                    </div>
+
+                    @if (item.Remaining > 0)
+                    {
+                        <div class="row g-2 align-items-end mt-2">
+                            <div class="col-md-5">
+                                <label class="form-label" for="stock-@item.Id">From stock</label>
+                                <select id="stock-@item.Id" class="form-select" @bind="line.InventoryItemId">
+                                    <option value="0">Choose the item</option>
+                                    @foreach (var stock in _stocked)
+                                    {
+                                        <option value="@stock.Id" disabled="@(stock.CurrentStock == 0)">@stock.Name (@stock.CurrentStock @stock.Unit)</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label" for="quantity-@item.Id">Quantity</label>
+                                <input id="quantity-@item.Id" type="number" min="1" max="@item.Remaining" class="form-control" @bind="line.Quantity" />
+                            </div>
+                            <div class="col-md-5 d-flex gap-2">
+                                <button type="button" class="btn btn-success" disabled="@(_busy || line.InventoryItemId == 0)" @onclick="() => HandOutAsync(item)">Hand out</button>
+                                <button type="button" class="btn btn-secondary" disabled="@_busy" title="The patient gets the rest elsewhere" @onclick="() => CloseAsync(item)">Not supplied</button>
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public long VisitId { get; set; }
+
+    private sealed class Line
+    {
+        public int InventoryItemId { get; set; }
+        public int Quantity { get; set; }
+    }
+
+    private PharmacyPrescriptionDto? _prescription;
+    private List<StockedMedicineDto> _stocked = [];
+    private Dictionary<long, Line> _lines = [];
+    private string? _error, _done;
+    private bool _busy;
+    private bool _loading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _stocked = await PharmacyDesk.GetStockedMedicinesAsync();
+        var prescription = await PharmacyDesk.GetPrescriptionAsync(VisitId);
+
+        // Suggested only when the names are the same. Anything else is for the chemist to judge.
+        _lines = prescription?.Medicines.ToDictionary(m => m.Id, m => new Line
+        {
+            InventoryItemId = _stocked.FirstOrDefault(s =>
+                s.CurrentStock > 0 && s.Name.Equals(m.Medicine, StringComparison.OrdinalIgnoreCase))?.Id ?? 0,
+            Quantity = m.Remaining
+        }) ?? [];
+        _prescription = prescription;
+
+        if (prescription is null) _error = "This prescription does not exist or is older than 30 days.";
+    }
+
+    private Task HandOutAsync(PrescriptionItemDto item)
+    {
+        var line = _lines[item.Id];
+        return RunAsync(
+            () => PharmacyDesk.DispenseAsync(new DispenseRequest(item.Id, line.InventoryItemId, line.Quantity)),
+            $"Handed out {line.Quantity} × {item.Medicine}.");
+    }
+
+    private Task CloseAsync(PrescriptionItemDto item)
+        => RunAsync(() => PharmacyDesk.CloseAsync(item.Id), $"{item.Medicine} is marked as not supplied.");
+
+    private async Task RunAsync(Func<Task> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = _done = null;
+
+        try
+        {
+            await action();
+            await LoadAsync();
+            _done = done;
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -1,4 +1,4 @@
-﻿namespace Clinix.Domain.Entities;
+namespace Clinix.Domain.Entities;
 
 public class Provider
     {
@@ -18,6 +18,11 @@ public class Provider
         Tags = tags;
         WorkStartTime = workStart;
         WorkEndTime = workEnd;
+        }
+
+    public void Rename(string name)
+        {
+        Name = name;
         }
 
     public void UpdateTags(string tags)

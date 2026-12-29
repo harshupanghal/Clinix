@@ -4,6 +4,8 @@ using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces;
 using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Mappers;
+using Clinix.Application.Security;
+using Clinix.Domain.Entities;
 using Clinix.Domain.Interfaces;
 using Microsoft.Extensions.Logging;
 
@@ -11,38 +13,50 @@ public sealed class FollowUpAppService : IFollowUpAppService
     {
     private readonly IAppointmentRepository _appointments;
     private readonly IFollowUpRepository _followUps;
+    private readonly AccessGuard _guard;
     private readonly IUnitOfWork _uow;
+    private readonly TimeProvider _clock;
     private readonly ILogger<FollowUpAppService> _logger;
 
     public FollowUpAppService(
         IAppointmentRepository appointments,
         IFollowUpRepository followUps,
+        AccessGuard guard,
         IUnitOfWork uow,
+        TimeProvider clock,
         ILogger<FollowUpAppService> logger)
         {
         _appointments = appointments;
         _followUps = followUps;
+        _guard = guard;
         _uow = uow;
+        _clock = clock;
         _logger = logger;
         }
 
     public async Task<FollowUpDto> CreateAsync(CreateFollowUpRequest request, CancellationToken ct = default)
         {
+        if (request.DueBy <= _clock.GetUtcNow())
+            throw new BusinessRuleException("The follow-up date must be in the future.");
+        if (request.Reason?.Length > 500)
+            throw new BusinessRuleException("The reason cannot be longer than 500 characters.");
+
         var followUp = await _uow.ExecuteInTransactionAsync(async token =>
         {
-            var appt = await _appointments.GetByIdAsync(request.AppointmentId, token)
+            var appointment = await _appointments.GetByIdAsync(request.AppointmentId, token)
                 ?? throw new KeyNotFoundException("Appointment not found.");
 
-            var fu = appt.CreateFollowUp(request.DueBy, request.Reason);
-            await _followUps.AddAsync(fu, token);
+            await _guard.RequireProviderAsync(appointment.ProviderId, token);
+
+            var created = appointment.CreateFollowUp(request.DueBy, request.Reason?.Trim());
 
             // Flush so the follow-up has an identity, then raise the event. The
             // outbox row is written by the commit closing this transaction, so
             // the follow-up and its notification are atomic.
             await _uow.SaveChangesAsync(token);
-            fu.RaiseCreatedEvent();
+            created.RaiseCreatedEvent();
 
-            return fu;
+            return created;
         }, ct: ct);
 
         _logger.LogInformation("Follow-up {FollowUpId} created", followUp.Id);
@@ -50,33 +64,44 @@ public sealed class FollowUpAppService : IFollowUpAppService
         return followUp.ToDto();
         }
 
-    public async Task<bool> CompleteAsync(CompleteFollowUpRequest request, CancellationToken ct = default)
-        {
-        var fu = await _followUps.GetByIdAsync(request.FollowUpId, ct);
-        if (fu is null) return false;
+    public Task<bool> CompleteAsync(CompleteFollowUpRequest request, CancellationToken ct = default)
+        => ChangeAsync(request.FollowUpId, f => f.Complete(request.Notes), ct);
 
-        fu.Complete(request.Notes);
-        await _followUps.UpdateAsync(fu, ct);
-        await _uow.CommitAsync(ct);
-
-        return true;
-        }
-
-    public async Task<bool> CancelAsync(CancelFollowUpRequest request, CancellationToken ct = default)
-        {
-        var fu = await _followUps.GetByIdAsync(request.FollowUpId, ct);
-        if (fu is null) return false;
-
-        fu.Cancel(request.Notes);
-        await _followUps.UpdateAsync(fu, ct);
-        await _uow.CommitAsync(ct);
-
-        return true;
-        }
+    public Task<bool> CancelAsync(CancelFollowUpRequest request, CancellationToken ct = default)
+        => ChangeAsync(request.FollowUpId, f => f.Cancel(request.Notes), ct);
 
     public async Task<List<FollowUpDto>> GetByAppointmentAsync(long appointmentId, CancellationToken ct = default)
-        => (await _followUps.GetByAppointmentAsync(appointmentId, ct)).Select(f => f.ToDto()).ToList();
+        {
+        var appointment = await _appointments.GetForDisplayAsync(appointmentId, ct);
+        if (appointment is null) return [];
+
+        await _guard.RequireAppointmentPartyAsync(appointment, ct);
+        return (await _followUps.GetByAppointmentAsync(appointmentId, ct)).Select(f => f.ToDto()).ToList();
+        }
 
     public async Task<FollowUpDto?> GetByIdAsync(long id, CancellationToken ct = default)
-        => (await _followUps.GetByIdAsync(id, ct))?.ToDto();
+        {
+        var followUp = await _followUps.GetByIdAsync(id, ct);
+        if (followUp is null) return null;
+
+        var appointment = await _appointments.GetForDisplayAsync(followUp.AppointmentId, ct);
+        if (appointment is null) return null;
+
+        await _guard.RequireAppointmentPartyAsync(appointment, ct);
+        return followUp.ToDto();
+        }
+
+    private Task<bool> ChangeAsync(long followUpId, Action<FollowUp> change, CancellationToken ct)
+        => _uow.ExecuteInTransactionAsync(async token =>
+        {
+            var followUp = await _followUps.GetByIdAsync(followUpId, token);
+            if (followUp is null) return false;
+
+            var appointment = await _appointments.GetForDisplayAsync(followUp.AppointmentId, token);
+            if (appointment is null) return false;
+
+            await _guard.RequireProviderAsync(appointment.ProviderId, token);
+            change(followUp);
+            return true;
+        }, ct: ct);
     }

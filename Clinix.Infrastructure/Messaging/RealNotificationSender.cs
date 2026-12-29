@@ -1,11 +1,12 @@
 using System.Net;
 using System.Net.Mail;
+using System.Text;
 using Clinix.Application.Common;
 using Clinix.Application.Interfaces;
 using Clinix.Application.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Twilio;
+using Twilio.Clients;
 using Twilio.Rest.Api.V2010.Account;
 using Twilio.Types;
 
@@ -49,7 +50,7 @@ public sealed class RealNotificationSender : INotificationSender
             return;
             }
 
-        if (string.IsNullOrWhiteSpace(opts.Smtp.Host) || string.IsNullOrWhiteSpace(opts.Smtp.User))
+        if (string.IsNullOrWhiteSpace(opts.Smtp.Host))
             {
             _logger.LogWarning("SMTP is not configured; email to {To} was not sent.", Pii.Email(to));
             return;
@@ -63,16 +64,22 @@ public sealed class RealNotificationSender : INotificationSender
             using var client = new SmtpClient(opts.Smtp.Host, opts.Smtp.Port)
                 {
                 EnableSsl = opts.Smtp.EnableSsl,
-                Credentials = new NetworkCredential(opts.Smtp.User, opts.Smtp.Password)
+                // Some internal relays accept mail without signing in.
+                Credentials = string.IsNullOrWhiteSpace(opts.Smtp.User)
+                    ? null
+                    : new NetworkCredential(opts.Smtp.User, opts.Smtp.Password)
                 };
 
             using var message = new MailMessage(
                 new MailAddress(opts.Smtp.FromEmail, opts.Smtp.FromName),
                 new MailAddress(to))
                 {
-                Subject = subject,
+                // A line break in a name would otherwise be a header injection attempt.
+                Subject = subject.ReplaceLineEndings(" "),
                 Body = body,
-                IsBodyHtml = false
+                IsBodyHtml = true,
+                BodyEncoding = Encoding.UTF8,
+                SubjectEncoding = Encoding.UTF8
                 };
 
             await client.SendMailAsync(message, timeout.Token);
@@ -121,12 +128,14 @@ public sealed class RealNotificationSender : INotificationSender
 
         try
             {
-            TwilioClient.Init(opts.Twilio.AccountSid, opts.Twilio.AuthToken);
+            var client = new TwilioRestClient(opts.Twilio.AccountSid, opts.Twilio.AuthToken);
 
+            // The Twilio SDK takes no cancellation token, so the timeout is applied from outside.
             var sent = await MessageResource.CreateAsync(
-                to: new PhoneNumber(to),
+                to: new PhoneNumber(ToInternational(to, opts.DefaultCountryCode)),
                 from: new PhoneNumber(opts.Twilio.FromPhone),
-                body: message);
+                body: message,
+                client: client).WaitAsync(timeout.Token);
 
             _logger.LogInformation(
                 "SMS sent. To={To} Sid={Sid} Status={Status} Body={Body}",
@@ -142,5 +151,15 @@ public sealed class RealNotificationSender : INotificationSender
             _logger.LogError(ex, "SMS to {To} failed.", Pii.Phone(to));
             throw;
             }
+        }
+
+    /// <summary>Numbers are stored as typed, usually without a country code. SMS gateways reject those.</summary>
+    public static string ToInternational(string phone, string defaultCountryCode)
+        {
+        var normalized = PhoneNumbers.Normalize(phone);
+        if (normalized.StartsWith('+')) return normalized;
+
+        // A leading 0 is the domestic trunk prefix and is dropped internationally.
+        return "+" + defaultCountryCode.TrimStart('+') + normalized.TrimStart('0');
         }
     }

@@ -1,4 +1,4 @@
-﻿using Clinix.Application.Dtos.Patient;
+using Clinix.Application.Dtos.Patient;
 using Clinix.Domain.Common;
 
 namespace Clinix.Application.Interfaces.Functionalities;
@@ -16,6 +16,6 @@ public interface IPatientDashboardService
     /// <summary>
     /// Updates patient profile. 'updatedBy' should be the actor (username or "self").
     /// </summary>
-    Task<Result> UpdateProfileAsync(PatientUpdateProfileRequest request, string updatedBy, CancellationToken ct = default);
+    Task<Result> UpdateProfileAsync(PatientUpdateProfileRequest request, CancellationToken ct = default);
     }
 

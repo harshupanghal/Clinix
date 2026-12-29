@@ -1,0 +1,92 @@
+@using Clinix.Application.DTOs
+
+@* The finished record: on screen for the patient, and on paper for everyone. *@
+<div class="card visit-summary">
+    <div class="card-body">
+        <div class="d-flex justify-content-between flex-wrap gap-3 border-bottom pb-3 mb-3">
+            <div>
+                <h2 class="h5 mb-1">@Page.Doctor.Name</h2>
+                <div class="text-muted small">
+                    @string.Join(" · ", new[] { Page.Doctor.Degree, Page.Doctor.Specialty }.Where(t => !string.IsNullOrWhiteSpace(t)))
+                    @if (!string.IsNullOrWhiteSpace(Page.Doctor.LicenseNumber))
+                    {
+                        <div>License @Page.Doctor.LicenseNumber</div>
+                    }
+                </div>
+            </div>
+            <div class="text-end">
+                <strong>@Page.Patient.Name</strong>
+                <div class="text-muted small">
+                    @string.Join(" · ", new[] { Page.Patient.Age is { } age ? $"{age} years" : null, Page.Patient.Gender }.Where(t => !string.IsNullOrWhiteSpace(t)))
+                    <div>@Page.Appointment.Start.LocalDateTime.ToString("dd MMMM yyyy")</div>
+                </div>
+            </div>
+        </div>
+
+        <dl class="visit-facts">
+            @if (Visit.Complaint is not null)
+            {
+                <dt>Complaint</dt>
+                <dd>@Visit.Complaint</dd>
+            }
+            <dt>Diagnosis</dt>
+            <dd>@Visit.Diagnosis</dd>
+            @if (Vitals.Count > 0)
+            {
+                <dt>Measurements</dt>
+                <dd>@string.Join(" · ", Vitals)</dd>
+            }
+            @if (Visit.Advice is not null)
+            {
+                <dt>Advice</dt>
+                <dd>@Visit.Advice</dd>
+            }
+            @if (Visit.Corrections is not null)
+            {
+                <dt>Corrections</dt>
+                <dd>@Visit.Corrections</dd>
+            }
+        </dl>
+
+        @if (Visit.Medicines.Count > 0)
+        {
+            <h3 class="h6 mt-4">Prescription</h3>
+            <div class="table-responsive">
+                <table class="table mb-0">
+                    <thead><tr><th>Medicine</th><th>How to take it</th><th>Days</th><th>Quantity</th></tr></thead>
+                    <tbody>
+                        @foreach (var medicine in Visit.Medicines)
+                        {
+                            <tr>
+                                <td><strong>@medicine.Medicine</strong></td>
+                                <td>
+                                    @medicine.Dosage
+                                    @if (medicine.Instructions is not null)
+                                    {
+                                        <div class="text-muted small">@medicine.Instructions</div>
+                                    }
+                                </td>
+                                <td>@(medicine.Days?.ToString() ?? "–")</td>
+                                <td>@medicine.Quantity</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public VisitPageDto Page { get; set; } = null!;
+
+    private VisitDto Visit => Page.Visit!;
+
+    private List<string> Vitals => new[]
+    {
+        Visit.TemperatureC is { } t ? $"{t:0.#} °C" : null,
+        Visit.Systolic is { } s ? $"Blood pressure {s}/{Visit.Diastolic}" : null,
+        Visit.Pulse is { } p ? $"Pulse {p}" : null,
+        Visit.WeightKg is { } w ? $"{w:0.#} kg" : null
+    }.OfType<string>().ToList();
+}

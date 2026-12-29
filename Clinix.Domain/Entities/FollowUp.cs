@@ -1,4 +1,6 @@
-﻿namespace Clinix.Domain.Entities;
+using Clinix.Domain.Exceptions;
+
+namespace Clinix.Domain.Entities;
 using Clinix.Domain.Abstractions;
 using Clinix.Domain.Enums;
 using Clinix.Domain.Events;
@@ -38,7 +40,7 @@ public sealed class FollowUp : Entity
     // ✅ Method to raise event after save
     public void RaiseCreatedEvent()
         {
-        if (Id == 0) throw new InvalidOperationException("Cannot raise created event before follow-up is saved");
+        if (Id == 0) throw new DomainRuleException("Cannot raise created event before follow-up is saved");
         Raise(new FollowUpCreated(Id, AppointmentId));
         }
 
@@ -53,6 +55,7 @@ public sealed class FollowUp : Entity
         {
         if (Status != FollowUpStatus.Pending) return;
         DueBy = newDueBy;
+        LastRemindedAt = null; // a new due date earns a new reminder
         UpdatedAt = DateTimeOffset.UtcNow;
         }
 
@@ -73,5 +76,17 @@ public sealed class FollowUp : Entity
         Notes = notes ?? Notes;
         }
 
-    public void MarkRemindedNow() => LastRemindedAt = DateTimeOffset.UtcNow;
+    /// <summary>
+    /// Queues the one reminder this due date gets. The timestamp and the event
+    /// commit together, and RowVersion lets only one scanner win, so running
+    /// several instances cannot send the reminder twice.
+    /// </summary>
+    public bool RequestReminder(DateTimeOffset now)
+        {
+        if (Status != FollowUpStatus.Pending || LastRemindedAt is not null) return false;
+
+        LastRemindedAt = now;
+        Raise(new FollowUpReminderDue(Id));
+        return true;
+        }
     }

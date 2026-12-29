@@ -1,7 +1,8 @@
-﻿@page "/appointments/provider/{ProviderId:long}"
+@page "/appointments/provider/{ProviderId:long}"
 @page "/appointments/provider"
 @attribute [Authorize(Roles = "Doctor,Admin")]
 @rendermode InteractiveServer
+@using Clinix.Application.Common
 @using Clinix.Application.DTOs
 @using Clinix.Application.Interfaces
 @using Clinix.Domain.Enums
@@ -11,6 +12,9 @@
 @inject IDoctorActionsAppService DoctorActions
 @inject ICurrentUserService CurrentUser
 @inject NavigationManager Navigation
+@inject ILogger<ProviderSchedule> Logger
+
+<PageTitle>Schedule – Clinix</PageTitle>
 
 <div class="provider-schedule-page">
    
@@ -134,7 +138,6 @@
                                     </svg>
                                     Type
                                 </th>
-                                <!-- ✅ UPDATED: Show Patient Name instead of ID -->
                                 <th>
                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
                                         <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm2-3a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm4 8c0 1-1 1-1 1H3s-1 0-1-1 1-4 6-4 6 3 6 4zm-1-.004c-.001-.246-.154-.986-.832-1.664C11.516 10.68 10.289 10 8 10c-2.29 0-3.516.68-4.168 1.332-.678.678-.83 1.418-.832 1.664h10z"/>
@@ -168,29 +171,32 @@
                                 <td>
                                     <span class="type-badge">@a.Type</span>
                                 </td>
-                                <!-- ✅ UPDATED: Show Patient Name instead of ID -->
                                 <td>
                                     <span class="patient-name">@a.PatientName</span>
                                 </td>
                                 <td>
                                     <span class="badge badge-@GetStatusColor(a.Status)">@a.Status</span>
+                                    @if (a.Status.BlocksSlot() && a.CheckedInAt is { } arrived)
+                                    {
+                                        <div class="small text-success mt-1">Arrived @arrived.LocalDateTime.ToString("hh:mm tt")</div>
+                                    }
                                 </td>
                                 <td>
                                     <div class="action-buttons-provider">
-                                        @if (a.Status == AppointmentStatus.Pending)
+                                        @if (a.Status.BlocksSlot() && a.Status != AppointmentStatus.Confirmed)
                                         {
-                                            <button class="btn btn-sm btn-success" @onclick="@(async () => await ApproveAsync(apptId))" title="Approve">
+                                            <button class="btn btn-sm btn-success" disabled="@_busy" @onclick="@(async () => await ApproveAsync(apptId))" title="Approve">
                                                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
                                                     <path d="M10.97 4.97a.75.75 0 0 1 1.07 1.05l-3.99 4.99a.75.75 0 0 1-1.08.02L4.324 8.384a.75.75 0 1 1 1.06-1.06l2.094 2.093 3.473-4.425a.267.267 0 0 1 .02-.022z"/>
                                                 </svg>
                                             </button>
-                                            <button class="btn btn-sm btn-danger" @onclick="@(async () => await RejectAsync(apptId))" title="Reject">
+                                            <button class="btn btn-sm btn-danger" disabled="@_busy" @onclick="@(async () => await RejectAsync(apptId))" title="Reject">
                                                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
                                                     <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708z"/>
                                                 </svg>
                                             </button>
                                         }
-                                        @if (a.Status == AppointmentStatus.Pending || a.Status == AppointmentStatus.Scheduled)
+                                        @if (a.Status.BlocksSlot())
                                         {
                                             <button class="btn btn-sm btn-warning" @onclick="@(() => OpenDelay(apptId))" title="Delay">
                                                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
@@ -198,6 +204,10 @@
                                                     <path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16zm7-8A7 7 0 1 1 1 8a7 7 0 0 1 14 0z"/>
                                                 </svg>
                                             </button>
+                                        }
+                                        @if (a.Status == AppointmentStatus.Completed || (!_isAdminView && a.Status.BlocksSlot()))
+                                        {
+                                            <a class="btn btn-sm btn-secondary" href="/appointments/@a.Id/visit" title="Visit record"><i class="bi bi-clipboard2-pulse"></i></a>
                                         }
                                         <a class="btn btn-sm btn-primary" href="/appointments/@a.Id" title="View Details">
                                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
@@ -266,12 +276,12 @@
                                     <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"/>
                                     <path d="m8.93 6.588-2.29.287-.082.38.45.083c.294.07.352.176.288.469l-.738 3.468c-.194.897.105 1.319.808 1.319.545 0 1.178-.252 1.465-.598l.088-.416c-.2.176-.492.246-.686.246-.275 0-.375-.193-.304-.533L8.93 6.588zM9 4.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"/>
                                 </svg>
-                                Subsequent appointments will shift forward automatically. Overflow appointments will move to the next working day.
+                                Subsequent appointments will shift forward automatically. Appointments that no longer fit today move to the first free time on a following working day.
                             </div>
                         </div>
                         <div class="modal-footer">
                             <button class="btn btn-secondary" @onclick="CloseDelay">Cancel</button>
-                            <button class="btn btn-primary" @onclick="ApplyDelayAsync">
+                            <button class="btn btn-primary" disabled="@_busy" @onclick="ApplyDelayAsync">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                                     <path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425a.247.247 0 0 1 .02-.022Z"/>
                                 </svg>
@@ -312,7 +322,7 @@
     [Parameter] public long? ProviderId { get; set; }
 
     public DateTime FromDate { get; set; } = DateTime.Now.Date;
-    public DateTime ToDate { get; set; } = DateTime.Now.Date.AddDays(1);
+    public DateTime ToDate { get; set; } = DateTime.Now.Date;
 
     private List<AppointmentSummaryDto>? Items;
     private string? Error;
@@ -323,9 +333,10 @@
     private long DelayFor;
     private int DelayMinutes = 30;
 
+    private bool _busy;
     private bool _authorized;
     private bool _isAdminView;
-    private CurrentUserInfo _userInfo = new(false, "", "", "");
+    private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
     private long _providerId;
 
     protected override async Task OnInitializedAsync()
@@ -363,7 +374,7 @@
                 return;
             }
             
-            if (long.TryParse(_userInfo.ProviderId, out var providerId))
+            if (_userInfo.ProviderId is { } providerId)
             {
                 _providerId = providerId;
                 _authorized = true;
@@ -383,14 +394,13 @@
     {
         try
         {
-            var fromDto = new DateTimeOffset(FromDate, DateTimeOffset.Now.Offset);
-            var toDto = new DateTimeOffset(ToDate, DateTimeOffset.Now.Offset);
+            var fromDto = ClinicTime.At(FromDate);
+            var toDto = ClinicTime.At(ToDate.AddDays(1)); // the end date is included
             Items = await AppointmentService.GetByProviderAsync(_providerId, fromDto, toDto);
-            Error = null;
         }
         catch (Exception ex)
         {
-            Error = $"Failed to load appointments: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
             Items = new List<AppointmentSummaryDto>();
         }
     }
@@ -398,50 +408,52 @@
     private async Task TodayAsync() 
     { 
         FromDate = DateTime.Now.Date; 
-        ToDate = FromDate.AddDays(1);
+        ToDate = FromDate;
         await LoadAsync();
     }
 
     private async Task TomorrowAsync() 
     { 
         FromDate = DateTime.Now.Date.AddDays(1); 
-        ToDate = FromDate.AddDays(1);
+        ToDate = FromDate;
         await LoadAsync();
     }
 
     private async Task Next7Async() 
     { 
         FromDate = DateTime.Now.Date; 
-        ToDate = FromDate.AddDays(7);
+        ToDate = FromDate.AddDays(6);
         await LoadAsync();
     }
 
-    private async Task ApproveAsync(long id)
-    {
-        try 
-        { 
-            await DoctorActions.ApproveAsync(id); 
-            Success = "Appointment approved successfully.";
-            await LoadAsync();
-            StateHasChanged();
-            await Task.Delay(3000);
-            Success = null;
-        } 
-        catch (Exception ex) { Error = ex.Message; }
-    }
+    private Task ApproveAsync(long id)
+        => RunAsync(() => DoctorActions.ApproveAsync(id), "Appointment approved.");
 
-    private async Task RejectAsync(long id)
+    private Task RejectAsync(long id)
+        => RunAsync(() => DoctorActions.RejectAsync(id, "Rejected by doctor"), "Appointment rejected.");
+
+    private async Task RunAsync(Func<Task<bool>> action, string done)
     {
-        try 
-        { 
-            await DoctorActions.RejectAsync(id, "Rejected by doctor"); 
-            Success = "Appointment rejected.";
+        if (_busy) return;
+
+        _busy = true;
+        Success = Error = null;
+
+        try
+        {
+            if (await action()) Success = done;
+            else Error = "That appointment no longer exists.";
+
             await LoadAsync();
-            StateHasChanged();
-            await Task.Delay(3000);
-            Success = null;
-        } 
-        catch (Exception ex) { Error = ex.Message; }
+        }
+        catch (Exception ex)
+        {
+            Error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private void OpenDelay(long id) 
@@ -457,21 +469,10 @@
 
     private async Task ApplyDelayAsync()
     {
-        try
-        {
-            await DoctorActions.DelayCascadeAsync(DelayFor, TimeSpan.FromMinutes(DelayMinutes));
-            DelayOpen = false;
-            Success = $"Appointment delayed by {DelayMinutes} minutes. Subsequent appointments adjusted.";
-            await LoadAsync();
-            StateHasChanged();
-            await Task.Delay(3000);
-            Success = null;
-        }
-        catch (Exception ex) 
-        { 
-            DelayOpen = false;
-            Error = ex.Message; 
-        }
+        await RunAsync(
+            () => DoctorActions.DelayCascadeAsync(DelayFor, TimeSpan.FromMinutes(DelayMinutes)),
+            $"Delayed by {DelayMinutes} minutes. Later appointments were moved to fit.");
+        DelayOpen = false;
     }
 
     private string GetStatusColor(AppointmentStatus status) => status switch

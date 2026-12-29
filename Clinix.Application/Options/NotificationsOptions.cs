@@ -1,8 +1,17 @@
-﻿namespace Clinix.Application.Options;
+namespace Clinix.Application.Options;
 
 public sealed class NotificationsOptions
     {
     public bool Enabled { get; set; } = false;
+
+    /// <summary>Public address of this deployment, used for links in messages.</summary>
+    public string AppBaseUrl { get; set; } = "https://localhost:7023";
+
+    /// <summary>
+    /// Added to phone numbers stored without a country code, because SMS needs
+    /// the international form.
+    /// </summary>
+    public string DefaultCountryCode { get; set; } = "+91";
     public SmtpOptions Smtp { get; set; } = new();
     public TwilioOptions Twilio { get; set; } = new();
 

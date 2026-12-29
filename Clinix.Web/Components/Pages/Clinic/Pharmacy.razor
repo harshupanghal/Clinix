@@ -1,0 +1,82 @@
+@page "/pharmacy"
+@attribute [Authorize(Roles = "Admin,Chemist")]
+@rendermode InteractiveServer
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
+@inject IPharmacyService PharmacyDesk
+@inject ILogger<Pharmacy> Logger
+
+<PageTitle>Pharmacy – Clinix</PageTitle>
+
+<div class="clinic-page">
+    <h1 class="h3 mb-1">Pharmacy</h1>
+    <p class="text-muted">Prescriptions from the last 30 days with medicines still to hand out, oldest first.</p>
+
+    <form class="d-flex gap-2 mb-4" @onsubmit="LoadAsync">
+        <input id="search" class="form-control" placeholder="Patient name or phone" aria-label="Patient name or phone" @bind="_search" />
+        <button type="submit" class="btn btn-primary" disabled="@_busy">Search</button>
+    </form>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+    else if (_queue is null)
+    {
+        <div class="text-center py-5"><div class="spinner-border text-primary" role="status"></div></div>
+    }
+    else if (_queue.Count == 0)
+    {
+        <div class="alert alert-info">Nothing is waiting to be handed out.</div>
+    }
+    else
+    {
+        <div class="card">
+            <div class="table-responsive">
+                <table class="table mb-0">
+                    <thead><tr><th>Patient</th><th>Doctor</th><th>Prescribed</th><th>Medicines left</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var item in _queue)
+                        {
+                            <tr>
+                                <td><strong>@item.PatientName</strong><div class="text-muted small">@item.PatientPhone</div></td>
+                                <td>@item.DoctorName</td>
+                                <td>@item.PrescribedAt.LocalDateTime.ToString("dd MMM, hh:mm tt")</td>
+                                <td>@item.ItemsLeft</td>
+                                <td class="text-end"><a class="btn btn-sm btn-primary" href="/pharmacy/@item.VisitId">Open</a></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private List<PharmacyQueueItemDto>? _queue;
+    private string? _search, _error;
+    private bool _busy;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            _queue = await PharmacyDesk.GetQueueAsync(_search);
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

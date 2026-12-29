@@ -1,4 +1,4 @@
-﻿@page "/admin/master-schedule"
+@page "/admin/master-schedule"
 @attribute [Authorize(Roles = "Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
@@ -6,12 +6,13 @@
 @using Clinix.Domain.Enums
 @inject IAdminScheduleAppService AdminScheduleService
 @inject NavigationManager Navigation
+@inject ILogger<DoctorSchedule> Logger
 
 <PageTitle>Master Schedule</PageTitle>
 
 <div class="container-fluid py-4">
     <div class="d-flex justify-content-between align-items-center mb-4">
-        <h3 class="mb-0">Master Schedule Dashboard</h3>
+        <h1 class="h3 mb-0">Master Schedule</h1>
     </div>
 
     @if (isLoading)
@@ -21,12 +22,6 @@
             <p class="mt-2 text-muted">Loading schedule...</p>
         </div>
     }
-    else if (errorMessage != null)
-    {
-        <div class="alert alert-danger">
-            <i class="bi bi-exclamation-triangle"></i> <strong>Error:</strong> @errorMessage
-        </div>
-    }
     else
     {
         <div class="row g-3 mb-4">
@@ -34,7 +29,7 @@
                 <div class="card border-0 shadow-sm">
                     <div class="card-body text-center">
                         <h4 class="mb-1">@stats.TotalAppointments</h4>
-                        <p class="text-muted mb-0 small">Total Appointments</p>
+                        <p class="text-muted mb-0 small">Appointments Today</p>
                     </div>
                 </div>
             </div>
@@ -42,7 +37,7 @@
                 <div class="card border-0 shadow-sm">
                     <div class="card-body text-center">
                         <h4 class="mb-1">@stats.PendingApprovals</h4>
-                        <p class="text-muted mb-0 small">Pending Approvals</p>
+                        <p class="text-muted mb-0 small">Awaiting Approval Today</p>
                     </div>
                 </div>
             </div>
@@ -50,7 +45,7 @@
                 <div class="card border-0 shadow-sm">
                     <div class="card-body text-center">
                         <h4 class="mb-1">@stats.AvailableSlots</h4>
-                        <p class="text-muted mb-0 small">Available Slots</p>
+                        <p class="text-muted mb-0 small">Free Slots Today</p>
                     </div>
                 </div>
             </div>
@@ -58,7 +53,7 @@
                 <div class="card border-0 shadow-sm">
                     <div class="card-body text-center">
                         <h4 class="mb-1">@stats.AvgUtilizationPercent.ToString("F1")%</h4>
-                        <p class="text-muted mb-0 small">Avg Utilization</p>
+                        <p class="text-muted mb-0 small">Utilization Today</p>
                     </div>
                 </div>
             </div>
@@ -101,7 +96,13 @@
             </div>
         </div>
 
-        @if (scheduleData.Count == 0)
+        @if (errorMessage is not null)
+        {
+            <div class="alert alert-danger">
+                <i class="bi bi-exclamation-triangle"></i> @errorMessage
+            </div>
+        }
+        else if (scheduleData.Count == 0)
         {
             <div class="alert alert-light border">
                 <i class="bi bi-info-circle"></i> No schedule data found for selected filters.
@@ -212,7 +213,7 @@
                                                     <div class="d-flex align-items-center">
                                                         <div class="progress flex-grow-1" style="height: 8px;">
                                                             <div class="progress-bar bg-primary" 
-                                                                 style="width: @doctor.UtilizationPercent%">
+                                                                 style="width: @doctor.UtilizationPercent.ToString(System.Globalization.CultureInfo.InvariantCulture)%">
                                                             </div>
                                                         </div>
                                                         <span class="ms-2 small">@doctor.UtilizationPercent.ToString("F0")%</span>
@@ -298,7 +299,7 @@
         }
         catch (Exception ex)
         {
-            errorMessage = $"Failed to load data: {ex.Message}";
+            errorMessage = UserMessage.For(ex, Logger);
         }
         finally
         {
@@ -308,6 +309,8 @@
 
     private async Task LoadSchedule()
     {
+        errorMessage = null;
+
         try
         {
             var start = DateOnly.FromDateTime(startDate);
@@ -332,7 +335,7 @@
         }
         catch (Exception ex)
         {
-            errorMessage = $"Failed to load schedule: {ex.Message}";
+            errorMessage = UserMessage.For(ex, Logger);
             scheduleData = new();
         }
     }
@@ -352,6 +355,6 @@
 
     private void ViewDetails(long providerId, DateOnly date)
     {
-        Navigation.NavigateTo($"/admin/doctor-schedule/{providerId}?date={date}");
+        Navigation.NavigateTo($"/admin/doctor-schedule/{providerId}?date={date:yyyy-MM-dd}");
     }
 }

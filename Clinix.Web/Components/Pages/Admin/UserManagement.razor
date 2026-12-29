@@ -1,4 +1,4 @@
-﻿@page "/user-management"
+@page "/user-management"
 @attribute [Authorize(Roles = "Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.Dtos.UserManagement
@@ -7,6 +7,7 @@
 @inject IUserManagementService UserManagementService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject ILogger<UserManagement> Logger
 
 <PageTitle>User Management</PageTitle>
 
@@ -14,7 +15,7 @@
     <!-- Header -->
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
-            <h3 class="mb-1">User Management</h3>
+            <h1 class="h3 mb-1">User Management</h1>
             <p class="text-muted small mb-0">Manage all system users and their roles</p>
         </div>
         <button class="btn btn-primary" @onclick="RefreshData">
@@ -29,17 +30,15 @@
             <p class="mt-3 text-muted">Loading users...</p>
         </div>
     }
-    else if (errorMessage != null)
-    {
-        <div class="alert alert-danger d-flex align-items-center">
-            <i class="bi bi-exclamation-triangle fs-4 me-3"></i>
-            <div>
-                <strong>Error:</strong> @errorMessage
-            </div>
-        </div>
-    }
     else
     {
+        @if (errorMessage != null)
+        {
+            <div class="alert alert-danger" role="alert">
+                <i class="bi bi-exclamation-triangle me-2"></i>@errorMessage
+            </div>
+        }
+
         <!-- Stats Cards -->
         <div class="row g-3 mb-4">
             <div class="col-md-2">
@@ -97,17 +96,6 @@
                     </div>
                 </div>
             </div>
-            @* <div class="col-md-2">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body text-center py-4">
-                        <div class="mb-2">
-                            <i class="bi bi-check-circle text-success fs-2"></i>
-                        </div>
-                        <h3 class="mb-1 fw-bold">@stats.ProfileCompletedCount</h3>
-                        <p class="text-muted mb-0 small">Completed</p>
-                    </div>
-                </div>
-            </div> *@
         </div>
 
         <!-- Filters and Search -->
@@ -119,13 +107,13 @@
                             <i class="bi bi-search"></i> Search Users
                         </label>
                         <input type="text" class="form-control" placeholder="Search by name, email, or phone..." 
-                               @bind="searchQuery" @bind:event="oninput" />
+                               @bind="searchQuery" @bind:event="oninput" @bind:after="ApplyFilters" />
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small text-muted mb-2">
                             <i class="bi bi-funnel"></i> Filter by Role
                         </label>
-                        <select class="form-select" @bind="selectedRole">
+                        <select class="form-select" @bind="selectedRole" @bind:after="ApplyFilters">
                             <option value="">All Roles</option>
                             <option value="Admin">Admin</option>
                             <option value="Doctor">Doctor</option>
@@ -137,7 +125,7 @@
                         <label class="form-label small text-muted mb-2">
                             <i class="bi bi-sort-down"></i> Sort By
                         </label>
-                        <select class="form-select" @bind="sortBy">
+                        <select class="form-select" @bind="sortBy" @bind:after="ApplyFilters">
                             <option value="newest">Newest First</option>
                             <option value="oldest">Oldest First</option>
                             <option value="name">Name (A-Z)</option>
@@ -219,7 +207,17 @@
 
                                 <!-- Status Badges -->
                                 <div class="d-flex gap-2 flex-wrap mb-3">
-                                    @if (user.IsProfileCompleted)
+                                    @if (user.IsDeleted)
+                                    {
+                                        <span class="badge bg-light text-danger border border-danger">
+                                            <i class="bi bi-x-circle"></i> Deactivated
+                                        </span>
+                                    }
+                                    else if (user.Role != "Patient")
+                                    {
+                                        @* Only patients have a profile to complete. *@
+                                    }
+                                    else if (user.IsProfileCompleted)
                                     {
                                         <span class="badge bg-light text-success border border-success">
                                             <i class="bi bi-check-circle"></i> Completed
@@ -232,7 +230,7 @@
                                         </span>
                                     }
                                     
-                                    @if (user.IsActive.HasValue)
+                                    @if (user.IsActive.HasValue && !user.IsDeleted)
                                     {
                                         @if (user.IsActive.Value)
                                         {
@@ -255,11 +253,14 @@
                                             @onclick="() => ViewUserDetails(user.Id)">
                                         <i class="bi bi-eye"></i> View
                                     </button>
-                                    <button class="btn btn-sm btn-outline-secondary flex-fill" 
-                                            @onclick="() => EditUser(user)">
-                                        <i class="bi bi-pencil"></i> Edit
-                                    </button>
-                                    @if (user.Role != "Admin")
+                                    @if (!user.IsDeleted)
+                                    {
+                                        <button class="btn btn-sm btn-outline-secondary flex-fill"
+                                                @onclick="() => EditUser(user)">
+                                            <i class="bi bi-pencil"></i> Edit
+                                        </button>
+                                    }
+                                    @if (user.Role != "Admin" && !user.IsDeleted)
                                     {
                                         <button class="btn btn-sm btn-outline-danger" 
                                                 @onclick="() => ConfirmDeleteUser(user)">
@@ -343,18 +344,18 @@
             <div class="modal-content border-0 shadow">
                 <div class="modal-header border-0 pb-0">
                     <h5 class="modal-title text-danger">
-                        <i class="bi bi-exclamation-triangle"></i> Confirm Delete
+                        <i class="bi bi-exclamation-triangle"></i> Deactivate this user?
                     </h5>
                     <button type="button" class="btn-close" @onclick="CloseDeleteModal"></button>
                 </div>
                 <div class="modal-body">
-                    <p>Are you sure you want to delete <strong>@deletingUser.FullName</strong>?</p>
-                    <p class="text-muted small mb-0">This action will soft-delete the user and can be reversed.</p>
+                    <p>Are you sure you want to deactivate <strong>@deletingUser.FullName</strong>?</p>
+                    <p class="text-muted small mb-0">They are signed out and can no longer sign in. Their records are kept, and you can reactivate them later.</p>
                 </div>
                 <div class="modal-footer border-0">
                     <button type="button" class="btn btn-secondary" @onclick="CloseDeleteModal">Cancel</button>
                     <button type="button" class="btn btn-danger" @onclick="DeleteUser">
-                        <i class="bi bi-trash"></i> Delete User
+                        <i class="bi bi-trash"></i> Deactivate
                     </button>
                 </div>
             </div>
@@ -454,7 +455,7 @@
         }
         catch (Exception ex)
         {
-            errorMessage = $"Failed to load users: {ex.Message}";
+            errorMessage = UserMessage.For(ex, Logger);
         }
         finally
         {
@@ -571,7 +572,7 @@
             editingUser.Role
         );
 
-        var result = await UserManagementService.UpdateUserAsync(request, "Admin");
+        var result = await UserManagementService.UpdateUserAsync(request);
         
         if (result.IsSuccess)
         {
@@ -580,7 +581,9 @@
         }
         else
         {
+            // Close the dialog, because the message is on the page behind it.
             errorMessage = result.Error;
+            showEditModal = showDeleteModal = false;
         }
     }
 
@@ -600,7 +603,7 @@
     {
         if (deletingUser == null) return;
 
-        var result = await UserManagementService.DeleteUserAsync(deletingUser.Id, "Admin");
+        var result = await UserManagementService.DeleteUserAsync(deletingUser.Id);
         
         if (result.IsSuccess)
         {
@@ -609,7 +612,9 @@
         }
         else
         {
+            // Close the dialog, because the message is on the page behind it.
             errorMessage = result.Error;
+            showEditModal = showDeleteModal = false;
         }
     }
 

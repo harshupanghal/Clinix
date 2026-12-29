@@ -1,373 +1,177 @@
-﻿using Clinix.Application.Interfaces;
-using Clinix.Application.Interfaces.Functionalities;
+using Clinix.Application.Interfaces;
+using Clinix.Application.Options;
+using Clinix.Domain.Entities;
+using Clinix.Domain.Enums;
 using Clinix.Domain.Events;
 using Clinix.Domain.Interfaces;
 using Clinix.Infrastructure.Contacts;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using static Clinix.Infrastructure.Notifications.NotificationTemplates;
 
 namespace Clinix.Infrastructure.Notifications;
 
+/// <summary>
+/// Turns outbox events into email and SMS.
+///
+/// Each delivery is recorded on the outbox message as it succeeds, so when one
+/// channel fails the retry skips the ones that already got through. Handlers
+/// never commit: the relay saves the message together with whatever they changed.
+/// </summary>
 public sealed class NotificationHandlers
     {
     private readonly IAppointmentRepository _appointments;
     private readonly IFollowUpRepository _followUps;
     private readonly DbContactProvider _contacts;
     private readonly INotificationSender _sender;
-    private readonly IUnitOfWork _uow;
-    private readonly ILogger<NotificationHandlers> _logger;
+    private readonly IOptionsMonitor<NotificationsOptions> _options;
 
     public NotificationHandlers(
         IAppointmentRepository appointments,
         IFollowUpRepository followUps,
         DbContactProvider contacts,
         INotificationSender sender,
-        IUnitOfWork uow,
-        ILogger<NotificationHandlers> logger)
+        IOptionsMonitor<NotificationsOptions> options)
         {
         _appointments = appointments;
         _followUps = followUps;
         _contacts = contacts;
         _sender = sender;
-        _uow = uow;
-        _logger = logger;
+        _options = options;
         }
 
-    public async Task HandleAppointmentScheduledAsync(AppointmentScheduled evt, CancellationToken ct)
+    public Task HandleAppointmentScheduledAsync(AppointmentScheduled evt, OutboxMessage message, CancellationToken ct)
+        => NotifyAsync(evt.AppointmentId, message, ct,
+            v => AppointmentScheduled_Patient(v.Patient, v.Doctor, v.Start, v.End),
+            v => AppointmentScheduled_SMS_Patient(v.Patient, v.Doctor, v.Start),
+            v => AppointmentScheduled_Doctor(v.Doctor, v.Patient, v.Start, v.End, v.Type),
+            v => AppointmentScheduled_SMS_Doctor(v.Doctor, v.Patient, v.Start));
+
+    public Task HandleAppointmentRescheduledAsync(AppointmentRescheduled evt, OutboxMessage message, CancellationToken ct)
         {
-        try
-            {
-            _logger.LogInformation("🔔 Handling AppointmentScheduled for ID: {AppointmentId}", evt.AppointmentId);
+        var previous = evt.PreviousStart.ToLocalTime();
+        var next = evt.NewStart.ToLocalTime();
 
-            var appt = await _appointments.GetByIdAsync(evt.AppointmentId, ct);
-            if (appt == null)
-                {
-                _logger.LogWarning("⚠️ Appointment #{AppointmentId} not found", evt.AppointmentId);
-                return;
-                }
-
-            var (patientEmail, patientPhone) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
-
-            // NOTIFY PATIENT
-            if (!string.IsNullOrWhiteSpace(patientEmail))
-                {
-                var (subject, body) = AppointmentScheduled_Patient(patientName, doctorName, appt.When.Start, appt.When.End);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
-                }
-
-            if (!string.IsNullOrWhiteSpace(patientPhone))
-                {
-                var sms = AppointmentScheduled_SMS_Patient(patientName, doctorName, appt.When.Start);
-                await _sender.SendSmsAsync(patientPhone, sms, ct);
-                }
-
-            // NOTIFY DOCTOR
-            var doctor = await _contacts.GetDoctorByProviderIdAsync(appt.ProviderId, ct);
-            if (doctor != null)
-                {
-                var (docEmail, docPhone) = await _contacts.GetDoctorContactAsync(doctor.DoctorId, ct);
-
-                if (!string.IsNullOrWhiteSpace(docEmail))
-                    {
-                    var (subject, body) = AppointmentScheduled_Doctor(doctorName, patientName, appt.When.Start, appt.When.End, appt.Type);
-                    await _sender.SendEmailAsync(docEmail, subject, body, ct);
-                    }
-
-                if (!string.IsNullOrWhiteSpace(docPhone))
-                    {
-                    var sms = AppointmentScheduled_SMS_Doctor(doctorName, patientName, appt.When.Start);
-                    await _sender.SendSmsAsync(docPhone, sms, ct);
-                    }
-                }
-
-            _logger.LogInformation("✅ Appointment scheduled notifications sent to both parties for appointment {AppointmentId}", evt.AppointmentId);
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "❌ Failed to handle AppointmentScheduled event for {AppointmentId}", evt.AppointmentId);
-            throw; // Re-throw to trigger retry
-            }
+        // The end is derived from this event's own start. The appointment may
+        // have been moved again since, and its current end would not match.
+        return NotifyAsync(evt.AppointmentId, message, ct,
+            v => AppointmentRescheduled_Patient(v.Patient, v.Doctor, previous, next, next + (v.End - v.Start)),
+            v => AppointmentRescheduled_SMS_Patient(v.Patient, v.Doctor, next),
+            v => AppointmentRescheduled_Doctor(v.Doctor, v.Patient, previous, next, next + (v.End - v.Start)),
+            v => AppointmentRescheduled_SMS_Doctor(v.Patient, next));
         }
 
-    public async Task HandleAppointmentRescheduledAsync(AppointmentRescheduled evt, CancellationToken ct)
+    public Task HandleAppointmentCancelledAsync(AppointmentCancelled evt, OutboxMessage message, CancellationToken ct)
+        => NotifyAsync(evt.AppointmentId, message, ct,
+            v => AppointmentCancelled_Patient(v.Patient, v.Doctor, v.Start, evt.Reason),
+            v => AppointmentCancelled_SMS_Patient(v.Patient, v.Start),
+            v => AppointmentCancelled_Doctor(v.Doctor, v.Patient, v.Start),
+            v => AppointmentCancelled_SMS_Doctor(v.Patient, v.Start));
+
+    public Task HandleAppointmentCompletedAsync(AppointmentCompleted evt, OutboxMessage message, CancellationToken ct)
+        => NotifyAsync(evt.AppointmentId, message, ct,
+            v => AppointmentCompleted_Patient(v.Patient, v.Doctor, evt.OccurredOn.ToLocalTime()),
+            v => AppointmentCompleted_SMS_Patient(v.Patient, v.Doctor),
+            v => AppointmentCompleted_Doctor(v.Doctor, v.Patient, evt.OccurredOn.ToLocalTime()),
+            v => AppointmentCompleted_SMS_Doctor(v.Patient));
+
+    public Task HandleAppointmentApprovedAsync(AppointmentApproved evt, OutboxMessage message, CancellationToken ct)
+        => NotifyAsync(evt.AppointmentId, message, ct,
+            v => AppointmentApproved_Patient(v.Patient, v.Doctor, v.Start, v.End),
+            v => AppointmentApproved_SMS_Patient(v.Patient, v.Doctor, v.Start),
+            v => AppointmentApproved_Doctor(v.Doctor, v.Patient, v.Start, v.End));
+
+    public Task HandleAppointmentRejectedAsync(AppointmentRejected evt, OutboxMessage message, CancellationToken ct)
+        => NotifyAsync(evt.AppointmentId, message, ct,
+            v => AppointmentRejected_Patient(v.Patient, v.Doctor, v.Start, evt.Reason),
+            v => AppointmentRejected_SMS_Patient(v.Patient, v.Doctor, v.Start));
+
+    public async Task HandleFollowUpCreatedAsync(FollowUpCreated evt, OutboxMessage message, CancellationToken ct)
         {
-        try
-            {
-            var appt = await _appointments.GetByIdAsync(evt.AppointmentId, ct);
-            if (appt == null) return;
+        var followUp = await _followUps.GetByIdAsync(evt.FollowUpId, ct);
+        if (followUp is null || followUp.InitialNotificationSent) return;
 
-            var (patientEmail, patientPhone) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
+        await NotifyAsync(followUp.AppointmentId, message, ct,
+            v => FollowUpCreated_Patient(v.Patient, v.Doctor, followUp.DueBy.ToLocalTime(), followUp.Reason));
 
-            // NOTIFY PATIENT
-            if (!string.IsNullOrWhiteSpace(patientEmail))
-                {
-                var (subject, body) = AppointmentRescheduled_Patient(
-                    patientName, doctorName, evt.PreviousStart, evt.NewStart, appt.When.End);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
-                }
-
-            if (!string.IsNullOrWhiteSpace(patientPhone))
-                {
-                var sms = AppointmentRescheduled_SMS_Patient(patientName, doctorName, evt.NewStart);
-                await _sender.SendSmsAsync(patientPhone, sms, ct);
-                }
-
-            // NOTIFY DOCTOR
-            var doctor = await _contacts.GetDoctorByProviderIdAsync(appt.ProviderId, ct);
-            if (doctor != null)
-                {
-                var (docEmail, docPhone) = await _contacts.GetDoctorContactAsync(doctor.DoctorId, ct);
-
-                if (!string.IsNullOrWhiteSpace(docEmail))
-                    {
-                    var (subject, body) = AppointmentRescheduled_Doctor(
-                        doctorName, patientName, evt.PreviousStart, evt.NewStart, appt.When.End);
-                    await _sender.SendEmailAsync(docEmail, subject, body, ct);
-                    }
-
-                if (!string.IsNullOrWhiteSpace(docPhone))
-                    {
-                    var sms = AppointmentRescheduled_SMS_Doctor(patientName, evt.NewStart);
-                    await _sender.SendSmsAsync(docPhone, sms, ct);
-                    }
-                }
-
-            _logger.LogInformation("✅ Appointment rescheduled notifications sent to both parties for appointment {AppointmentId}", evt.AppointmentId);
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "❌ Failed to handle AppointmentRescheduled event for {AppointmentId}", evt.AppointmentId);
-            throw;
-            }
+        followUp.MarkInitialNotificationSent();
         }
 
-    public async Task HandleAppointmentCancelledAsync(AppointmentCancelled evt, CancellationToken ct)
+    public async Task HandleFollowUpReminderDueAsync(FollowUpReminderDue evt, OutboxMessage message, CancellationToken ct)
         {
-        try
-            {
-            var appt = await _appointments.GetByIdAsync(evt.AppointmentId, ct);
-            if (appt == null) return;
+        var followUp = await _followUps.GetByIdAsync(evt.FollowUpId, ct);
 
-            var (patientEmail, patientPhone) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
+        // Completed or cancelled between queueing and sending: nothing to remind about.
+        if (followUp is null || followUp.Status != FollowUpStatus.Pending) return;
 
-            // NOTIFY PATIENT
-            if (!string.IsNullOrWhiteSpace(patientEmail))
-                {
-                var (subject, body) = AppointmentCancelled_Patient(patientName, doctorName, appt.When.Start, evt.Reason);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
-                }
+        var dueBy = followUp.DueBy.ToLocalTime();
 
-            if (!string.IsNullOrWhiteSpace(patientPhone))
-                {
-                var sms = AppointmentCancelled_SMS_Patient(patientName, appt.When.Start);
-                await _sender.SendSmsAsync(patientPhone, sms, ct);
-                }
-
-            // NOTIFY DOCTOR
-            var doctor = await _contacts.GetDoctorByProviderIdAsync(appt.ProviderId, ct);
-            if (doctor != null)
-                {
-                var (docEmail, docPhone) = await _contacts.GetDoctorContactAsync(doctor.DoctorId, ct);
-
-                if (!string.IsNullOrWhiteSpace(docEmail))
-                    {
-                    var (subject, body) = AppointmentCancelled_Doctor(doctorName, patientName, appt.When.Start);
-                    await _sender.SendEmailAsync(docEmail, subject, body, ct);
-                    }
-
-                if (!string.IsNullOrWhiteSpace(docPhone))
-                    {
-                    var sms = AppointmentCancelled_SMS_Doctor(patientName, appt.When.Start);
-                    await _sender.SendSmsAsync(docPhone, sms, ct);
-                    }
-                }
-
-            _logger.LogInformation("✅ Appointment cancelled notifications sent to both parties for appointment {AppointmentId}", evt.AppointmentId);
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "❌ Failed to handle AppointmentCancelled event for {AppointmentId}", evt.AppointmentId);
-            throw;
-            }
+        await NotifyAsync(followUp.AppointmentId, message, ct,
+            v => FollowUpReminder_Patient(v.Patient, v.Doctor, dueBy, followUp.Reason),
+            v => FollowUpReminder_SMS(v.Patient, v.Doctor, dueBy));
         }
 
-    public async Task HandleAppointmentCompletedAsync(AppointmentCompleted evt, CancellationToken ct)
+    private sealed record Visit(
+        string Patient, string Doctor, DateTimeOffset Start, DateTimeOffset End, AppointmentType Type);
+
+    private async Task NotifyAsync(
+        long appointmentId, OutboxMessage message, CancellationToken ct,
+        Func<Visit, (string Subject, string HtmlBody)> patientEmail,
+        Func<Visit, string>? patientSms = null,
+        Func<Visit, (string Subject, string HtmlBody)>? doctorEmail = null,
+        Func<Visit, string>? doctorSms = null)
         {
-        try
+        var appointment = await _appointments.GetForDisplayAsync(appointmentId, ct);
+        if (appointment is null) return;
+
+        var visit = new Visit(
+            appointment.Patient?.User?.FullName ?? "Patient",
+            appointment.Provider?.Name ?? "Doctor",
+            appointment.When.Start.ToLocalTime(),
+            appointment.When.End.ToLocalTime(),
+            appointment.Type);
+
+        var failures = new List<Exception>();
+
+        await SendAsync("patient", appointment.Patient?.User?.Email, appointment.Patient?.User?.Phone,
+            patientEmail(visit), patientSms?.Invoke(visit));
+
+        if (doctorEmail is not null || doctorSms is not null)
             {
-            var appt = await _appointments.GetByIdAsync(evt.AppointmentId, ct);
-            if (appt == null) return;
-
-            var (patientEmail, patientPhone) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
-
-            // NOTIFY PATIENT
-            if (!string.IsNullOrWhiteSpace(patientEmail))
-                {
-                var (subject, body) = AppointmentCompleted_Patient(patientName, doctorName, appt.UpdatedAt ?? DateTimeOffset.UtcNow);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
-                }
-
-            if (!string.IsNullOrWhiteSpace(patientPhone))
-                {
-                var sms = AppointmentCompleted_SMS_Patient(patientName, doctorName);
-                await _sender.SendSmsAsync(patientPhone, sms, ct);
-                }
-
-            // NOTIFY DOCTOR
-            var doctor = await _contacts.GetDoctorByProviderIdAsync(appt.ProviderId, ct);
-            if (doctor != null)
-                {
-                var (docEmail, docPhone) = await _contacts.GetDoctorContactAsync(doctor.DoctorId, ct);
-
-                if (!string.IsNullOrWhiteSpace(docEmail))
-                    {
-                    var (subject, body) = AppointmentCompleted_Doctor(doctorName, patientName, appt.UpdatedAt ?? DateTimeOffset.UtcNow);
-                    await _sender.SendEmailAsync(docEmail, subject, body, ct);
-                    }
-
-                if (!string.IsNullOrWhiteSpace(docPhone))
-                    {
-                    var sms = AppointmentCompleted_SMS_Doctor(patientName);
-                    await _sender.SendSmsAsync(docPhone, sms, ct);
-                    }
-                }
-
-            _logger.LogInformation("✅ Appointment completed notifications sent to both parties for appointment {AppointmentId}", evt.AppointmentId);
+            var doctor = await _contacts.GetDoctorByProviderIdAsync(appointment.ProviderId, ct);
+            await SendAsync("doctor", doctor?.User?.Email, doctor?.User?.Phone,
+                doctorEmail?.Invoke(visit), doctorSms?.Invoke(visit));
             }
-        catch (Exception ex)
+
+        // Every recipient got a chance before the failure is reported, so one bad
+        // address does not hold up the others.
+        if (failures.Count > 0) throw new AggregateException(failures);
+
+        async Task SendAsync(string who, string? email, string? phone, (string Subject, string HtmlBody)? mail, string? sms)
             {
-            _logger.LogError(ex, "❌ Failed to handle AppointmentCompleted event for {AppointmentId}", evt.AppointmentId);
-            throw;
+            if (mail is { } m && !string.IsNullOrWhiteSpace(email))
+                await OnceAsync($"{who}-email", () =>
+                    _sender.SendEmailAsync(email, m.Subject, WithAppUrl(m.HtmlBody), ct));
+
+            if (sms is not null && !string.IsNullOrWhiteSpace(phone))
+                await OnceAsync($"{who}-sms", () => _sender.SendSmsAsync(phone, WithAppUrl(sms), ct));
             }
-        }
 
-    public async Task HandleAppointmentApprovedAsync(AppointmentApproved evt, CancellationToken ct)
-        {
-        try
+        async Task OnceAsync(string key, Func<Task> send)
             {
-            var appt = await _appointments.GetByIdAsync(evt.AppointmentId, ct);
-            if (appt == null) return;
+            if (message.WasDelivered(key)) return;
 
-            var (patientEmail, patientPhone) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
-
-            // NOTIFY PATIENT
-            if (!string.IsNullOrWhiteSpace(patientEmail))
+            try
                 {
-                var (subject, body) = AppointmentApproved_Patient(patientName, doctorName, appt.When.Start, appt.When.End);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
+                await send();
+                message.MarkDelivered(key);
                 }
-
-            if (!string.IsNullOrWhiteSpace(patientPhone))
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                var sms = AppointmentApproved_SMS_Patient(patientName, doctorName, appt.When.Start);
-                await _sender.SendSmsAsync(patientPhone, sms, ct);
+                failures.Add(ex);
                 }
-
-            // NOTIFY DOCTOR (confirmation)
-            var doctor = await _contacts.GetDoctorByProviderIdAsync(appt.ProviderId, ct);
-            if (doctor != null)
-                {
-                var (docEmail, _) = await _contacts.GetDoctorContactAsync(doctor.DoctorId, ct);
-
-                if (!string.IsNullOrWhiteSpace(docEmail))
-                    {
-                    var (subject, body) = AppointmentApproved_Doctor(doctorName, patientName, appt.When.Start, appt.When.End);
-                    await _sender.SendEmailAsync(docEmail, subject, body, ct);
-                    }
-                }
-
-            _logger.LogInformation("✅ Appointment approved notifications sent to both parties for appointment {AppointmentId}", evt.AppointmentId);
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "❌ Failed to handle AppointmentApproved event for {AppointmentId}", evt.AppointmentId);
-            throw;
             }
         }
 
-    public async Task HandleAppointmentRejectedAsync(AppointmentRejected evt, CancellationToken ct)
-        {
-        try
-            {
-            var appt = await _appointments.GetByIdAsync(evt.AppointmentId, ct);
-            if (appt == null) return;
-
-            var (patientEmail, patientPhone) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
-
-            // NOTIFY PATIENT
-            if (!string.IsNullOrWhiteSpace(patientEmail))
-                {
-                var (subject, body) = AppointmentRejected_Patient(patientName, doctorName, appt.When.Start, evt.Reason);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
-                }
-
-            if (!string.IsNullOrWhiteSpace(patientPhone))
-                {
-                var sms = AppointmentRejected_SMS_Patient(patientName, doctorName, appt.When.Start);
-                await _sender.SendSmsAsync(patientPhone, sms, ct);
-                }
-
-            _logger.LogInformation("✅ Appointment rejected notification sent to patient for appointment {AppointmentId}", evt.AppointmentId);
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "❌ Failed to handle AppointmentRejected event for {AppointmentId}", evt.AppointmentId);
-            throw;
-            }
-        }
-
-    // ✅ FOLLOW-UP: Send ONCE with retry on failure
-    public async Task HandleFollowUpCreatedAsync(FollowUpCreated evt, CancellationToken ct)
-        {
-        try
-            {
-            var followUp = await _followUps.GetByIdAsync(evt.FollowUpId, ct);
-            if (followUp == null) return;
-
-            // ✅ CHECK FLAG: Skip if already notified
-            if (followUp.InitialNotificationSent)
-                {
-                _logger.LogInformation("⏭️ Follow-up #{FollowUpId} initial notification already sent, skipping", evt.FollowUpId);
-                return;
-                }
-
-            var appt = await _appointments.GetByIdAsync(followUp.AppointmentId, ct);
-            if (appt == null) return;
-
-            var (patientEmail, _) = await _contacts.GetPatientContactAsync(appt.PatientId, ct);
-            var patientName = await _contacts.GetPatientNameAsync(appt.PatientId, ct);
-            var doctorName = await _contacts.GetProviderNameAsync(appt.ProviderId, ct);
-
-            // NOTIFY PATIENT (email only, no SMS to avoid spam)
-            if (!string.IsNullOrWhiteSpace(patientEmail))
-                {
-                var (subject, body) = FollowUpCreated_Patient(patientName, doctorName, followUp.DueBy, followUp.Reason);
-                await _sender.SendEmailAsync(patientEmail, subject, body, ct);
-                }
-
-            // ✅ MARK AS NOTIFIED to prevent duplicates
-            followUp.MarkInitialNotificationSent();
-            await _followUps.UpdateAsync(followUp, ct);
-            await _uow.CommitAsync(ct);
-
-            _logger.LogInformation("✅ Follow-up #{FollowUpId} initial notification sent ONCE", evt.FollowUpId);
-            }
-        catch (Exception ex)
-            {
-            _logger.LogError(ex, "❌ Failed to handle FollowUpCreated event for {FollowUpId} - will retry", evt.FollowUpId);
-            throw; // Re-throw to trigger retry
-            }
-        }
+    private string WithAppUrl(string text)
+        => text.Replace(AppUrlPlaceholder, _options.CurrentValue.AppBaseUrl.TrimEnd('/'));
     }

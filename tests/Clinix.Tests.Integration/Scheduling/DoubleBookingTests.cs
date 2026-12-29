@@ -1,5 +1,7 @@
+using Clinix.Application.Common;
 using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Services;
 using Clinix.Domain.Entities;
 using Clinix.Domain.Entities.ApplicationUsers;
@@ -25,6 +27,9 @@ public class DoubleBookingTests
     {
     private static int _uniqueSeed;
 
+    /// <summary>A time a month ahead, so the tests never start failing as the calendar moves on.</summary>
+    private static DateTimeOffset Slot(int hour) => ClinicTime.At(DateTime.Today.AddDays(30).AddHours(hour));
+
     private readonly ClinixDatabaseFixture _fixture;
 
     public DoubleBookingTests(ClinixDatabaseFixture fixture) => _fixture = fixture;
@@ -32,12 +37,12 @@ public class DoubleBookingTests
     [SkippableFact]
     public async Task Only_one_of_many_concurrent_bookings_for_the_same_slot_succeeds()
         {
-        Skip.IfNot(_fixture.IsAvailable, $"LocalDB unavailable: {_fixture.UnavailableReason}");
+        _fixture.SkipUnlessAvailable();
 
         const int concurrentAttempts = 50;
         var providerId = await SeedProviderAsync("Race Test Provider");
         var patientIds = await SeedPatientsAsync(concurrentAttempts);
-        var slotStart = new DateTimeOffset(2027, 1, 4, 9, 0, 0, TimeSpan.Zero);
+        var slotStart = Slot(9);
         var slotEnd = slotStart.AddMinutes(30);
 
         // A barrier makes every task attempt the insert at genuinely the same
@@ -48,7 +53,7 @@ public class DoubleBookingTests
         {
             await gate.WaitAsync();
 
-            using var scope = _fixture.Services.CreateScope();
+            using var scope = _fixture.CreateScope();
             var appointments = scope.ServiceProvider.GetRequiredService<IAppointmentAppService>();
 
             try
@@ -101,12 +106,12 @@ public class DoubleBookingTests
     [SkippableFact]
     public async Task Only_one_of_many_concurrent_overlapping_bookings_succeeds()
         {
-        Skip.IfNot(_fixture.IsAvailable, $"LocalDB unavailable: {_fixture.UnavailableReason}");
+        _fixture.SkipUnlessAvailable();
 
         const int concurrentAttempts = 30;
         var providerId = await SeedProviderAsync("Overlap Race Provider");
         var patientIds = await SeedPatientsAsync(concurrentAttempts);
-        var baseStart = new DateTimeOffset(2027, 6, 7, 9, 0, 0, TimeSpan.Zero);
+        var baseStart = Slot(9);
 
         using var gate = new SemaphoreSlim(0, concurrentAttempts);
 
@@ -118,7 +123,7 @@ public class DoubleBookingTests
             // overlaps while no two share a start time.
             var start = baseStart.AddMinutes(i);
 
-            using var scope = _fixture.Services.CreateScope();
+            using var scope = _fixture.CreateScope();
             var appointments = scope.ServiceProvider.GetRequiredService<IAppointmentAppService>();
 
             try
@@ -148,7 +153,7 @@ public class DoubleBookingTests
             "overlapping windows must serialise even though every start time differs; " +
             $"failures were: {DescribeErrors(losers.Select(l => l.Error!))}");
 
-        using var verifyScope = _fixture.Services.CreateScope();
+        using var verifyScope = _fixture.CreateScope();
         var db = verifyScope.ServiceProvider.GetRequiredService<ClinixDbContext>();
 
         var stored = await db.Appointments
@@ -161,10 +166,10 @@ public class DoubleBookingTests
     [SkippableFact]
     public async Task A_freed_slot_can_be_rebooked()
         {
-        Skip.IfNot(_fixture.IsAvailable, $"LocalDB unavailable: {_fixture.UnavailableReason}");
+        _fixture.SkipUnlessAvailable();
 
         var providerId = await SeedProviderAsync("Rebooking Test Provider");
-        var slotStart = new DateTimeOffset(2027, 2, 8, 11, 0, 0, TimeSpan.Zero);
+        var slotStart = Slot(11);
         var slotEnd = slotStart.AddMinutes(30);
 
         var patientA = await SeedPatientAsync();
@@ -188,10 +193,10 @@ public class DoubleBookingTests
     [SkippableFact]
     public async Task Adjacent_slots_are_not_treated_as_conflicts()
         {
-        Skip.IfNot(_fixture.IsAvailable, $"LocalDB unavailable: {_fixture.UnavailableReason}");
+        _fixture.SkipUnlessAvailable();
 
         var providerId = await SeedProviderAsync("Adjacent Slot Provider");
-        var start = new DateTimeOffset(2027, 3, 1, 9, 0, 0, TimeSpan.Zero);
+        var start = Slot(9);
 
         var firstPatient = await SeedPatientAsync();
         var secondPatient = await SeedPatientAsync();
@@ -208,10 +213,10 @@ public class DoubleBookingTests
     [SkippableFact]
     public async Task A_partial_overlap_is_rejected()
         {
-        Skip.IfNot(_fixture.IsAvailable, $"LocalDB unavailable: {_fixture.UnavailableReason}");
+        _fixture.SkipUnlessAvailable();
 
         var providerId = await SeedProviderAsync("Overlap Test Provider");
-        var start = new DateTimeOffset(2027, 4, 5, 14, 0, 0, TimeSpan.Zero);
+        var start = Slot(14);
 
         var holder = await SeedPatientAsync();
         var challenger = await SeedPatientAsync();
@@ -232,7 +237,7 @@ public class DoubleBookingTests
     private async Task<AppointmentDto> ScheduleAsync(
         long providerId, long patientId, DateTimeOffset start, DateTimeOffset end)
         {
-        using var scope = _fixture.Services.CreateScope();
+        using var scope = _fixture.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<IAppointmentAppService>();
 
         return await service.ScheduleAsync(new ScheduleAppointmentRequest(
@@ -246,7 +251,7 @@ public class DoubleBookingTests
 
     private async Task CancelAsync(long appointmentId)
         {
-        using var scope = _fixture.Services.CreateScope();
+        using var scope = _fixture.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<IAppointmentAppService>();
 
         await service.CancelAsync(new CancelAppointmentRequest(appointmentId, "freeing the slot"));
@@ -259,7 +264,7 @@ public class DoubleBookingTests
     /// </summary>
     private async Task<List<long>> SeedPatientsAsync(int count)
         {
-        using var scope = _fixture.Services.CreateScope();
+        using var scope = _fixture.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ClinixDbContext>();
 
         var patients = new List<Patient>(count);
@@ -281,8 +286,11 @@ public class DoubleBookingTests
             patients.Add(new Patient { User = user, Gender = "Other" });
             }
 
-        db.Patients.AddRange(patients);
-        await db.SaveChangesAsync();
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().ExecuteInTransactionAsync(_ =>
+        {
+            db.Patients.AddRange(patients);
+            return Task.FromResult(true);
+        });
 
         return patients.Select(p => p.PatientId).ToList();
         }
@@ -291,7 +299,7 @@ public class DoubleBookingTests
 
     private async Task<long> SeedProviderAsync(string name)
         {
-        using var scope = _fixture.Services.CreateScope();
+        using var scope = _fixture.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ClinixDbContext>();
 
         var provider = new Provider(
@@ -306,7 +314,7 @@ public class DoubleBookingTests
 
     private async Task AssertStoredAppointmentCountAsync(long providerId, DateTimeOffset slotStart, int expected)
         {
-        using var scope = _fixture.Services.CreateScope();
+        using var scope = _fixture.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ClinixDbContext>();
 
         var stored = await db.Appointments

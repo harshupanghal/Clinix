@@ -90,15 +90,26 @@ public class FollowUpTests
         }
 
     [Fact]
-    public void MarkRemindedNow_stamps_the_reminder_time()
+    public void RequestReminder_stamps_the_time_and_raises_the_event()
         {
         var fu = NewFollowUp();
-        var before = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
 
-        fu.MarkRemindedNow();
+        fu.RequestReminder(now).Should().BeTrue();
 
-        fu.LastRemindedAt.Should().NotBeNull();
-        fu.LastRemindedAt!.Value.Should().BeOnOrAfter(before);
+        fu.LastRemindedAt.Should().Be(now);
+        fu.DomainEvents.OfType<FollowUpReminderDue>().Should().ContainSingle();
+        }
+
+    [Fact]
+    public void Rescheduling_allows_a_new_reminder()
+        {
+        var fu = NewFollowUp();
+        fu.RequestReminder(DateTimeOffset.UtcNow);
+
+        fu.Reschedule(Due.AddDays(3));
+
+        fu.LastRemindedAt.Should().BeNull();
         }
 
     [Fact]

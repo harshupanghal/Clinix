@@ -48,6 +48,20 @@ public class OutboxMessage
     /// </summary>
     public DateTime? DeadLetteredAtUtc { get; set; }
 
+    /// <summary>
+    /// Comma-separated deliveries that already succeeded, such as "patient-email".
+    /// One event notifies several people over several channels, so a retry has to
+    /// skip the ones that got through: a broken SMS setup must not re-send the
+    /// same email on every attempt.
+    /// </summary>
+    public string? Delivered { get; set; }
+
+    public bool WasDelivered(string key)
+        => Delivered?.Split(',').Contains(key) == true;
+
+    public void MarkDelivered(string key)
+        => Delivered = string.IsNullOrEmpty(Delivered) ? key : $"{Delivered},{key}";
+
     /// <summary>Last failure detail, kept so a dead letter can be diagnosed.</summary>
     public string? LastError { get; set; }
     }

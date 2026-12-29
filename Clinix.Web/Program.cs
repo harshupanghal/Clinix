@@ -3,6 +3,7 @@ using Clinix.Application.Interfaces;
 using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Interfaces.UserRepo;
 using Clinix.Application.Options;
+using Clinix.Application.Security;
 using Clinix.Application.Services;
 using Clinix.Application.Validators;
 using Clinix.Domain.Interfaces;
@@ -15,141 +16,112 @@ using Clinix.Infrastructure.Persistence;
 using Clinix.Infrastructure.Repositories;
 using Clinix.Infrastructure.Services;
 using Clinix.Web.Components;
-using Clinix.Web.Helpers;
+using Clinix.Web.Security;
 using Clinix.Web.Services;
 using FluentValidation;
-using FluentValidation.AspNetCore;
 using Microsoft.AspNetCore.Components.Authorization;
-using Microsoft.AspNetCore.Components.Server;
-using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
-using MudBlazor.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+var services = builder.Services;
+var configuration = builder.Configuration;
 
-builder.Services.AddHttpContextAccessor();
-builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents()
-    .AddCircuitOptions(options =>
-    {
-        options.DetailedErrors = builder.Environment.IsDevelopment();
-    });
+services.AddRazorComponents()
+    .AddInteractiveServerComponents(options => options.DetailedErrors = builder.Environment.IsDevelopment());
 
-builder.Services.AddSignalR();
-
-var connectionString = builder.Configuration.GetConnectionString("ClinixConnection")
-                       ?? "Server=(localdb)\\mssqllocaldb;Database=ClxDb;Trusted_Connection=True;MultipleActiveResultSets=true;";
-
-builder.Services.AddDbContext<ClinixDbContext>(options =>
+// DATABASE
+services.AddDbContext<ClinixDbContext>((provider, options) =>
 {
-    // NOTE: EnableRetryOnFailure is deliberately OFF.
-    //
-    // A retrying execution strategy refuses user-initiated transactions unless
-    // every one of them is wrapped in strategy.ExecuteAsync. Twenty call sites
-    // (DataSeeder, RegistrationService, UserManagementService,
-    // PatientDashboardService) still open transactions directly, so switching it
-    // on breaks them at runtime rather than at compile time.
-    //
-    // IUnitOfWork.ExecuteInTransactionAsync already routes through
-    // CreateExecutionStrategy, so it keeps working unchanged once those callers
-    // are migrated and this is turned back on.
-    options.UseSqlServer(connectionString);
+    // Read when first used, not while this file runs, so tests can supply their own.
+    var connectionString = provider.GetRequiredService<IConfiguration>().GetConnectionString("ClinixConnection");
+    if (string.IsNullOrWhiteSpace(connectionString))
+        throw new InvalidOperationException(
+            "No database is configured. Set ConnectionStrings:ClinixConnection with 'dotnet user-secrets' locally, " +
+            "or the environment variable ConnectionStrings__ClinixConnection when deployed.");
+
+    options.UseSqlServer(connectionString, sql => sql.EnableRetryOnFailure());
 
     // Captures domain events into the outbox inside the caller's transaction.
-    options.AddInterceptors(new DomainEventSaveChangesInterceptor());
+    // The second one logs who changed what.
+    options.AddInterceptors(new DomainEventSaveChangesInterceptor(), new AuditSaveChangesInterceptor(provider));
 });
 
-builder.Services.AddScoped<ISeedStatusRepository, SeedStatusRepository>();
+services.AddDataProtection()
+    .SetApplicationName("Clinix")
+    .PersistKeysToDbContext<ClinixDbContext>();
 
-builder.Services.Configure<NotificationsOptions>(builder.Configuration.GetSection("Notifications"));
-builder.Services.Configure<ReminderOptions>(builder.Configuration.GetSection("Reminders"));
+// OPTIONS
+services.Configure<NotificationsOptions>(configuration.GetSection("Notifications"));
+services.Configure<ReminderOptions>(configuration.GetSection("Reminders"));
 
-builder.Services.AddScoped<IUserRepository, UserRepository>();
-builder.Services.AddScoped<IPatientRepository, PatientRepository>();
-builder.Services.AddScoped<IDoctorRepository, DoctorRepository>();
-builder.Services.AddScoped<IStaffRepository, StaffRepository>();
-builder.Services.AddScoped<IAppointmentRepository, AppointmentRepository>();
-builder.Services.AddScoped<IFollowUpRepository, FollowUpRepository>();
-builder.Services.AddScoped<IProviderRepository, ProviderRepository>();
-builder.Services.AddScoped<IDoctorScheduleRepository, DoctorScheduleRepository>();
-builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+services.AddSingleton(TimeProvider.System);
 
-// Core services
-builder.Services.AddScoped<IInventoryService, InventoryService>();
-builder.Services.AddScoped<IPatientDashboardService, PatientDashboardService>();
-builder.Services.AddScoped<IRegistrationService, RegistrationService>();
-builder.Services.AddScoped<IAuthenticationService, AuthenticationService>();
-builder.Services.AddScoped<IUserManagementService, UserManagementService>();
+// REPOSITORIES
+services.AddScoped<IUserRepository, UserRepository>();
+services.AddScoped<IPatientRepository, PatientRepository>();
+services.AddScoped<IDoctorRepository, DoctorRepository>();
+services.AddScoped<IStaffRepository, StaffRepository>();
+services.AddScoped<IAppointmentRepository, AppointmentRepository>();
+services.AddScoped<IFollowUpRepository, FollowUpRepository>();
+services.AddScoped<IProviderRepository, ProviderRepository>();
+services.AddScoped<IDoctorScheduleRepository, DoctorScheduleRepository>();
+services.AddScoped<ITimeOffRepository, TimeOffRepository>();
+services.AddScoped<IUnitOfWork, UnitOfWork>();
 
-// Appointment & Follow-up services
-builder.Services.AddScoped<IAppointmentAppService, AppointmentAppService>();
-builder.Services.AddScoped<IFollowUpAppService, FollowUpAppService>();
-builder.Services.AddScoped<IProviderAppService, ProviderAppService>();
-builder.Services.AddScoped<IDoctorActionsAppService, DoctorActionsAppService>();
-builder.Services.AddScoped<IAdminScheduleAppService, AdminScheduleAppService>();
+// APPLICATION SERVICES
+services.AddScoped<IActorProvider, ActorProvider>();
+services.AddScoped<AccessGuard>();
+services.AddSingleton<IAccessLog, AccessLog>();
+services.AddScoped<ProviderAvailability>();
+services.AddScoped<IAuthenticationService, AuthenticationService>();
+services.AddScoped<IAccountService, AccountService>();
+services.AddScoped<IRegistrationService, RegistrationService>();
+services.AddScoped<IUserManagementService, UserManagementService>();
+services.AddScoped<IPatientDashboardService, PatientDashboardService>();
+services.AddScoped<IInventoryService, InventoryService>();
+services.AddScoped<IAppointmentAppService, AppointmentAppService>();
+services.AddScoped<IFollowUpAppService, FollowUpAppService>();
+services.AddScoped<IProviderAppService, ProviderAppService>();
+services.AddScoped<IDoctorActionsAppService, DoctorActionsAppService>();
+services.AddScoped<IAdminScheduleAppService, AdminScheduleAppService>();
+services.AddScoped<ITimeOffAppService, TimeOffAppService>();
+services.AddScoped<IVisitService, VisitService>();
+services.AddScoped<IPharmacyService, PharmacyService>();
+services.AddScoped<IFrontDeskService, FrontDeskService>();
+services.AddScoped<IAuditLogService, AuditLogService>();
 
-// Notification sender (Email/SMS)
-builder.Services.AddSingleton<INotificationSender, RealNotificationSender>();
+// NOTIFICATIONS
+services.AddSingleton<INotificationSender, RealNotificationSender>();
+services.AddScoped<DbContactProvider>();
+services.AddScoped<NotificationHandlers>();
+services.AddHostedService<OutboxProcessorWorker>();
+services.AddHostedService<FollowUpReminderWorker>();
 
-// Contact provider (gets patient/doctor email/phone from DB)
-builder.Services.AddScoped<DbContactProvider>();
-builder.Services.AddScoped<IContactProvider, DbContactProvider>();
+// UI
+services.AddScoped<ICurrentUserService, CurrentUserService>();
+services.AddBlazoredToast();
+services.AddValidatorsFromAssemblyContaining<LoginModelValidator>();
 
-// Notification handlers (processes domain events)
-builder.Services.AddScoped<NotificationHandlers>();
+// SECURITY
+services.AddMemoryCache();
+services.AddSingleton<SessionValidator>();
+services.AddScoped<AuthenticationStateProvider, CircuitSessionRevalidator>();
+services.AddCascadingAuthenticationState();
+services.AddCredentialRateLimiting(configuration);
 
-// Background workers, hosted properly so they get a real shutdown signal and
-// can finish in-flight work instead of being torn down mid-send.
-builder.Services.AddHostedService<OutboxProcessorWorker>();
-builder.Services.AddHostedService<FollowUpReminderWorker>();
-
-// UI SERVICES
-builder.Services.AddScoped<IRegistrationUiService, RegistrationUiService>();
-builder.Services.AddScoped<ISafeNavigationService, SafeNavigationService>();
-builder.Services.AddScoped<IPatientDashboardUiService, PatientDashboardUiService>();
-builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
-
-// TOAST NOTIFICATIONS
-builder.Services.AddBlazoredToast();
-
-// VALIDATION
-builder.Services.AddValidatorsFromAssemblyContaining<LoginModelValidator>();
-builder.Services.AddFluentValidationAutoValidation();
-builder.Services.AddFluentValidationClientsideAdapters();
-builder.Services.AddValidatorsFromAssemblyContaining<RegisterPatientRequestValidator>();
-
-// ANTIFORGERY
-builder.Services.AddAntiforgery(options =>
+services.AddAntiforgery(options =>
 {
-    options.HeaderName = "X-CSRF-TOKEN";
     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
     options.Cookie.SameSite = SameSiteMode.Strict;
     options.Cookie.IsEssential = true;
 });
 
-// RATE LIMITING - blunts credential stuffing against the phone-number login.
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-
-    options.AddFixedWindowLimiter("login", limiter =>
+services.AddAuthentication(AuthConstants.Scheme)
+    .AddCookie(AuthConstants.Scheme, options =>
     {
-        limiter.PermitLimit = 10;
-        limiter.Window = TimeSpan.FromMinutes(1);
-        limiter.QueueLimit = 0;
-    });
-});
-
-builder.Services.AddHttpClient();
-
-// AUTHENTICATION & AUTHORIZATION
-const string AuthScheme = "clx-auth";
-const string AuthCookie = "clx-cookie";
-
-builder.Services.AddAuthentication(AuthScheme)
-    .AddCookie(AuthScheme, options =>
-    {
-        options.Cookie.Name = AuthCookie;
+        options.Cookie.Name = AuthConstants.Cookie;
         options.LoginPath = "/login";
         options.AccessDeniedPath = "/access-denied";
         options.LogoutPath = "/logout";
@@ -160,87 +132,67 @@ builder.Services.AddAuthentication(AuthScheme)
         options.Cookie.IsEssential = true;
         options.ExpireTimeSpan = TimeSpan.FromDays(1);
         options.SlidingExpiration = true;
+        options.Events.OnValidatePrincipal = SessionValidator.ValidateCookieAsync;
     });
 
-builder.Services.AddAuthorization(options =>
-{
-    options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin"));
-    options.AddPolicy("DoctorOnly", policy => policy.RequireRole("Doctor"));
-    options.AddPolicy("PatientOnly", policy => policy.RequireRole("Patient"));
-    options.AddPolicy("ReceptionistOnly", policy => policy.RequireRole("Receptionist"));
-    options.AddPolicy("ChemistOnly", policy => policy.RequireRole("Chemist"));
-    options.AddPolicy("StaffOnly", policy => policy.RequireRole("Receptionist", "Chemist"));
+// The fail-closed default for pages is the [Authorize] in Components/Pages/_Imports.razor.
+services.AddAuthorization();
 
-    // NOTE: the fail-closed default for routable components is applied in
-    // Components/Pages/_Imports.razor via [Authorize], not as an endpoint
-    // FallbackPolicy - an endpoint-level fallback would also gate the initial
-    // render of /login and produce a redirect loop.
-});
+services.AddHealthChecks()
+    .AddDbContextCheck<ClinixDbContext>("database", tags: ["ready"]);
 
-builder.Services.AddScoped<AuthenticationStateProvider, ServerAuthenticationStateProvider>();
-
-builder.Services.AddRazorPages();
-builder.Services.AddMudServices();
-builder.Services.AddControllers();
-
-// BUILD APPLICATION
 var app = builder.Build();
 
-using (var scope = app.Services.CreateScope())
+// DATABASE SETUP
+if (configuration.GetValue("Database:MigrateOnStartup", false))
     {
-    var seedLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
-
-    try
-        {
-        seedLogger.LogInformation("Starting database seeding...");
-        await DataSeeder.SeedAsync(scope.ServiceProvider);
-        seedLogger.LogInformation("Database seeding completed.");
-        }
-    catch (Exception ex)
-        {
-        // Demo data is not worth failing startup over.
-        seedLogger.LogError(ex, "Seeding failed: {Message}", ex.Message);
-        }
+    // Safe with several instances: EF Core holds a database lock while migrating.
+    await using var scope = app.Services.CreateAsyncScope();
+    await scope.ServiceProvider.GetRequiredService<ClinixDbContext>().Database.MigrateAsync();
     }
 
-// MIDDLEWARES
-if (!app.Environment.IsDevelopment())
+try
     {
-    app.UseExceptionHandler("/Error");
-    app.UseHsts();
+    await DataSeeder.SeedAsync(app.Services);
     }
-else
+catch (Exception ex)
+    {
+    // Not worth refusing to start over: existing users can still work.
+    app.Logger.LogError(ex, "Database seeding failed");
+    }
+
+// PIPELINE
+if (app.Environment.IsDevelopment())
     {
     app.UseDeveloperExceptionPage();
     }
+else
+    {
+    app.UseExceptionHandler("/Error", createScopeForErrors: true);
+    app.UseHsts();
+    }
 
-// Baseline security headers.
-app.Use(async (context, next) =>
-{
-    var headers = context.Response.Headers;
-    headers["X-Content-Type-Options"] = "nosniff";
-    headers["X-Frame-Options"] = "DENY";
-    headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
-    headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()";
-
-    await next();
-});
+// Before the HTTPS redirect, because container health probes use plain HTTP.
+// "live" only says the process answers. "ready" also needs the database.
+app.UseHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+app.UseHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
 
 app.UseHttpsRedirection();
-app.UseStaticFiles();
-app.UseRouting();
+app.UseSecurityHeaders();
+app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 
 app.UseRateLimiter();
-
 app.UseAuthentication();
 app.UseAuthorization();
-
 app.UseAntiforgery();
 
-app.MapControllers();
-
+app.MapStaticAssets();
 app.MapRazorComponents<App>()
-   .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode(options =>
+        // Set by UseSecurityHeaders for every response, not only these.
+        options.ContentSecurityFrameAncestorsPolicy = null);
 
-app.Logger.LogInformation("Clinix HMS started.");
 app.Run();
+
+/// <summary>Visible to the test project, which starts the real application.</summary>
+public partial class Program;

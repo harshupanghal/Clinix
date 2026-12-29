@@ -1,0 +1,134 @@
+@page "/admin/audit-log"
+@attribute [Authorize(Roles = "Admin")]
+@rendermode InteractiveServer
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
+@using Clinix.Domain.Entities
+@inject IAuditLogService Log
+@inject ILogger<AuditLog> Logger
+
+<PageTitle>Audit log – Clinix</PageTitle>
+
+<div class="clinic-page">
+    <h1 class="h3 mb-1">Audit log</h1>
+    <p class="text-muted">Who opened or changed patient records and accounts. Entries cannot be edited or deleted.</p>
+
+    <EditForm Model="this" OnValidSubmit="() => LoadAsync(1)" class="card mb-4">
+        <div class="card-body row g-3 align-items-end">
+            <div class="col-6 col-md-2">
+                <label class="form-label" for="from">From</label>
+                <InputDate id="from" class="form-control" @bind-Value="From" />
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label" for="to">To</label>
+                <InputDate id="to" class="form-control" @bind-Value="To" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label" for="person">Done by</label>
+                <InputText id="person" class="form-control" placeholder="Anyone" @bind-Value="Person" />
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label" for="action">Action</label>
+                <InputSelect id="action" class="form-select" @bind-Value="Action">
+                    <option value="">All</option>
+                    @foreach (var action in new[] { AuditEntry.Viewed, AuditEntry.Created, AuditEntry.Changed, AuditEntry.Deleted })
+                    {
+                        <option value="@action">@action</option>
+                    }
+                </InputSelect>
+            </div>
+            <div class="col-6 col-md-3">
+                <button type="submit" class="btn btn-primary w-100" disabled="@_busy">Show</button>
+            </div>
+        </div>
+    </EditForm>
+
+    @if (PatientId is not null)
+    {
+        <div class="alert alert-info">
+            Showing one patient's record only. <a href="/admin/audit-log">Show everyone</a>
+        </div>
+    }
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+    else if (_result is null)
+    {
+        <div class="text-center py-5"><div class="spinner-border text-primary" role="status"></div></div>
+    }
+    else if (_result.Total == 0)
+    {
+        <div class="alert alert-info">Nothing was recorded for this selection.</div>
+    }
+    else
+    {
+        <div class="card">
+            <div class="table-responsive">
+                <table class="table mb-0">
+                    <thead><tr><th>Time</th><th>Done by</th><th>Action</th><th>What</th><th>Patient</th><th>Fields</th></tr></thead>
+                    <tbody>
+                        @foreach (var entry in _result.Entries)
+                        {
+                            <tr>
+                                <td class="text-nowrap">@entry.At.LocalDateTime.ToString("dd MMM yyyy, HH:mm:ss")</td>
+                                <td>@entry.ActorName<div class="text-muted small">@entry.ActorRole</div></td>
+                                <td>@entry.Action</td>
+                                <td>@entry.Subject #@entry.SubjectId</td>
+                                <td>@(entry.PatientName ?? "–")</td>
+                                <td class="small">@entry.Details</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer d-flex justify-content-between align-items-center">
+                <span class="text-muted small">@_result.Total entries, page @_result.Page of @_result.PageCount</span>
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-sm btn-secondary" disabled="@(_busy || _result.Page <= 1)" @onclick="() => LoadAsync(_result.Page - 1)">Newer</button>
+                    <button type="button" class="btn btn-sm btn-secondary" disabled="@(_busy || _result.Page >= _result.PageCount)" @onclick="() => LoadAsync(_result.Page + 1)">Older</button>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>Set by the link on a patient's user page.</summary>
+    [SupplyParameterFromQuery(Name = "patient")]
+    private long? PatientId { get; set; }
+
+    private DateTime From { get; set; } = DateTime.Today.AddDays(-7);
+    private DateTime To { get; set; } = DateTime.Today;
+    private string? Person { get; set; }
+    private string? Action { get; set; }
+
+    private AuditPageDto? _result;
+    private string? _error;
+    private bool _busy;
+
+    // Also runs when only the address changes, as with "Show everyone".
+    protected override Task OnParametersSetAsync() => LoadAsync(1);
+
+    private async Task LoadAsync(int page)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            _result = await Log.SearchAsync(new AuditSearchRequest(
+                DateOnly.FromDateTime(From), DateOnly.FromDateTime(To), Person, PatientId, Action, page));
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

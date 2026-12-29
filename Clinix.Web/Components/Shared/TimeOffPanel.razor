@@ -1,0 +1,145 @@
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
+@inject ITimeOffAppService TimeOff
+@inject ILogger<TimeOffPanel> Logger
+
+<div class="card mt-4" id="time-off">
+    <div class="card-header">Time off</div>
+    <div class="card-body">
+        <p class="text-muted">Patients cannot book on these days. The reason stays inside the clinic.</p>
+
+        @if (_error is not null)
+        {
+            <div class="alert alert-danger" role="alert">@_error</div>
+        }
+        @if (_done is not null)
+        {
+            <div class="alert alert-success" role="status">@_done</div>
+        }
+
+        <EditForm Model="_form" OnValidSubmit="() => AddAsync(cancelAppointments: false)">
+            <div class="row g-3 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label" for="off-from">First day</label>
+                    <InputDate id="off-from" class="form-control" @bind-Value="_form.From" @bind-Value:after="KeepOrder" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label" for="off-to">Last day</label>
+                    <InputDate id="off-to" class="form-control" @bind-Value="_form.To" @bind-Value:after="() => _booked = 0" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="off-reason">Reason (optional)</label>
+                    <InputText id="off-reason" class="form-control" maxlength="200" @bind-Value="_form.Reason" />
+                </div>
+                <div class="col-md-2">
+                    <button type="submit" class="btn btn-primary w-100" disabled="@_busy">Add</button>
+                </div>
+            </div>
+        </EditForm>
+
+        @if (_booked > 0)
+        {
+            <div class="alert alert-warning mt-3" role="alert">
+                <strong>@_booked appointment(s) are booked on these days.</strong>
+                Adding this time off cancels them and notifies the patients.
+                <div class="mt-2 d-flex gap-2">
+                    <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" @onclick="() => AddAsync(cancelAppointments: true)">Cancel them and add time off</button>
+                    <button type="button" class="btn btn-sm btn-secondary" @onclick="() => _booked = 0">Keep the appointments</button>
+                </div>
+            </div>
+        }
+
+        @if (_items.Count > 0)
+        {
+            <table class="table mt-4 mb-0">
+                <thead><tr><th>Days</th><th>Reason</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var item in _items)
+                    {
+                        <tr @key="item.Id">
+                            <td>@Days(item.From, item.To)</td>
+                            <td>@item.Reason</td>
+                            <td class="text-end"><button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="() => RemoveAsync(item)">Remove</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public long ProviderId { get; set; }
+
+    private sealed class FormModel
+    {
+        public DateTime From { get; set; } = DateTime.Today.AddDays(1);
+        public DateTime To { get; set; } = DateTime.Today.AddDays(1);
+        public string? Reason { get; set; }
+    }
+
+    private FormModel _form = new();
+    private List<TimeOffDto> _items = [];
+    private int _booked;
+    private string? _error, _done;
+    private bool _busy;
+
+    protected override Task OnInitializedAsync() => RunAsync(ReadAsync);
+
+    private Task AddAsync(bool cancelAppointments) => RunAsync(async () =>
+    {
+        var from = DateOnly.FromDateTime(_form.From);
+        var to = DateOnly.FromDateTime(_form.To);
+        var result = await TimeOff.AddAsync(new AddTimeOffRequest(ProviderId, from, to, _form.Reason, cancelAppointments));
+
+        if (!result.Added)
+        {
+            _booked = result.Appointments;
+            return;
+        }
+
+        _booked = 0;
+        _form = new();
+        _done = $"Time off added: {Days(from, to)}."
+            + (result.Appointments > 0 ? $" {result.Appointments} appointment(s) were cancelled." : "");
+        await ReadAsync();
+    });
+
+    private Task RemoveAsync(TimeOffDto item) => RunAsync(async () =>
+    {
+        await TimeOff.RemoveAsync(item.Id);
+        _done = $"Time off removed: {Days(item.From, item.To)}. Patients can book again.";
+        await ReadAsync();
+    });
+
+    private async Task ReadAsync() => _items = await TimeOff.GetAsync(ProviderId);
+
+    private void KeepOrder()
+    {
+        _booked = 0;
+        if (_form.To < _form.From) _form.To = _form.From;
+    }
+
+    private static string Days(DateOnly from, DateOnly to)
+        => from == to ? $"{from:ddd dd MMM yyyy}" : $"{from:ddd dd MMM yyyy} to {to:ddd dd MMM yyyy}";
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = _done = null;
+
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

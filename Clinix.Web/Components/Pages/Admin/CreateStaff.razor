@@ -1,12 +1,14 @@
-﻿@page "/create-staff"
+@page "/create-staff"
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
-@using Blazored.FluentValidation
 @using System.ComponentModel.DataAnnotations
 @attribute [Authorize(Roles = "Admin")]
-@inject Clinix.Web.Services.IRegistrationUiService RegistrationUiService
+@inject Clinix.Application.Interfaces.UserRepo.IRegistrationService Registration
 @inject NavigationManager Navigation
 @inject Blazored.Toast.Services.IToastService ToastService
+@inject ILogger<CreateStaff> Logger
+
+<PageTitle>New staff member – Clinix</PageTitle>
 
 <div class="create-staff-page">
 
@@ -24,12 +26,12 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                 <path fill-rule="evenodd" d="M15 8a.5.5 0 0 0-.5-.5H2.707l3.147-3.146a.5.5 0 1 0-.708-.708l-4 4a.5.5 0 0 0 0 .708l4 4a.5.5 0 0 0 .708-.708L2.707 8.5H14.5A.5.5 0 0 0 15 8z"/>
             </svg>
-            Back to Dashboard
+            Back to Users
         </button>
     </div>
 
     <EditForm Model="_model" OnValidSubmit="OnValidSubmit" FormName="createStaffForm">
-        <FluentValidationValidator />
+        <DataAnnotationsValidator />
 
         <div class="card form-section">
             <div class="card-body">
@@ -100,6 +102,7 @@
                                 }
                             </button>
                         </div>
+                        <div class="form-text">@Clinix.Application.Common.PasswordPolicy.Description</div>
                         <ValidationMessage For="() => _model.Password" class="validation-message" />
                     </div>
 
@@ -112,7 +115,7 @@
                             </svg>
                             Role / Position
                         </label>
-                        <InputSelect class="form-select" @bind-Value="_model.Position" @onchange="OnPositionChanged">
+                        <InputSelect class="form-select" @bind-Value="_model.Position">
                             <option value="">-- Select Role / Position --</option>
                             <option value="Doctor">Doctor</option>
                             <option value="Receptionist">Receptionist</option>
@@ -332,9 +335,9 @@
                                         <path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16zm7-8A7 7 0 1 1 1 8a7 7 0 0 1 14 0z"/>
                                         <path d="M8 3.5a.5.5 0 0 0-1 0V9a.5.5 0 0 0 .252.434l3.5 2a.5.5 0 0 0 .496-.868L8 8.71V3.5z"/>
                                     </svg>
-                                    Shift Details (JSON)
+                                    Shift
                                 </label>
-                                <InputText class="form-control" placeholder='e.g., {"type": "morning"}' @bind-Value="_model.ShiftJson" />
+                                <InputText class="form-control" placeholder="e.g., Morning, 8 AM to 2 PM" @bind-Value="_model.ShiftJson" />
                                 <ValidationMessage For="() => _model.ShiftJson" class="validation-message" />
                             </div>
                         </div>
@@ -670,8 +673,6 @@
 
     private void TogglePassword() => _showPassword = !_showPassword;
 
-    private void OnPositionChanged(ChangeEventArgs _) => StateHasChanged();
-
     private async Task OnValidSubmit()
     {
         if (string.IsNullOrWhiteSpace(_model.Position))
@@ -706,12 +707,11 @@
                     schedules
                 );
 
-                var result = await RegistrationUiService.CreateDoctorAsync(dto, createdBy: "admin");
+                var result = await Registration.CreateDoctorAsync(dto);
                 if (result.IsSuccess)
                 {
-                    ToastService.ShowSuccess("Doctor created successfully! Provider auto-created for appointments.");
-                    await Task.Delay(500);
-                    ClearFormAndNavigate();
+                    ToastService.ShowSuccess("Doctor created. Patients can book them now.");
+                    ClearForm();
                 }
                 else 
                 {
@@ -729,19 +729,18 @@
                     Password: _model.Password,
                     Position: _model.Position,
                     Department: _model.Department ?? "",
-                    ShiftJson: _model.ShiftJson ?? "{}",
+                    ShiftJson: _model.ShiftJson ?? "",
                     AssignedLocation: _model.AssignedLocation ?? "",
                     SupervisorName: _model.SupervisorName ?? "",
                     Notes: _model.Notes
                 );
 
-                var result = await RegistrationUiService.CreateStaffAsync(staffDto, createdBy: "admin");
+                var result = await Registration.CreateStaffAsync(staffDto);
                 
                 if (result.IsSuccess)
                 {
                     ToastService.ShowSuccess($"{_model.Position} created successfully!");
-                    await Task.Delay(500);
-                    ClearFormAndNavigate();
+                    ClearForm();
                 }
                 else 
                 {
@@ -754,7 +753,7 @@
         }
         catch (Exception ex)
         {
-            ToastService.ShowError($"An unexpected error occurred: {ex.Message}");
+            ToastService.ShowError(UserMessage.For(ex, Logger));
         }
         finally 
         { 
@@ -762,14 +761,12 @@
         }
     }
 
-    private void ClearFormAndNavigate()
+    private void ClearForm()
     {
         _model = new CreateStaffUiModel();
-        // Navigation.NavigateTo("/admin/dashboard", forceLoad: true);
     }
 
-    private void NavigateBack() => Navigation.NavigateTo("/", forceLoad: true);
-    // private void NavigateBack() => Navigation.NavigateTo("/admin/dashboard", forceLoad: true);
+    private void NavigateBack() => Navigation.NavigateTo("/user-management");
 
     private class CreateStaffUiModel
     {

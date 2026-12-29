@@ -1,0 +1,3 @@
+# The user-secrets folder id of this project. It only names a folder on a
+# developer's machine; the secrets themselves are never in the repository.
+59aaba0c8335e30a9df9f09259fbe70de0adc510:Clinix.Infrastructure/Persistence/ClinixDbContextFactory.cs:generic-api-key:14

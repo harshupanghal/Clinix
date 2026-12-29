@@ -1,4 +1,6 @@
-﻿using Clinix.Domain.Enums;
+using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using Clinix.Domain.Enums;
 
 namespace Clinix.Infrastructure.Notifications;
 
@@ -17,6 +19,14 @@ public static class NotificationTemplates
     private const string LightTextColor = "#6b7280";
     private const string BackgroundColor = "#f9fafb";
     private const string BorderColor = "#e5e7eb";
+
+    /// <summary>Replaced with the deployment's public address when a message is sent.</summary>
+    public const string AppUrlPlaceholder = "{{APP_URL}}";
+
+    // Names and reasons are user input, so every body encodes them. Subjects and
+    // SMS are plain text and must keep the original characters.
+    [return: NotNullIfNotNull(nameof(value))]
+    private static string? Html(string? value) => WebUtility.HtmlEncode(value);
 
     private static string WrapEmailTemplate(string headerColor, string badge, string title, string content)
         {
@@ -69,8 +79,7 @@ public static class NotificationTemplates
                         <td style=""padding: 30px 40px; background-color: {BackgroundColor}; border-radius: 0 0 8px 8px; border-top: 1px solid {BorderColor};"">
                             <p style=""margin: 0 0 8px 0; color: {TextColor}; font-size: 15px; font-weight: 600;"">Clinix Hospital Management System</p>
                             <p style=""margin: 0; color: {LightTextColor}; font-size: 13px; line-height: 1.6;"">
-                                This is an automated notification. For assistance, contact us at 
-                                <a href=""mailto:support@clinixhms.com"" style=""color: {PrimaryColor}; text-decoration: none;"">support@clinixhms.com</a>
+                                This is an automated notification. Please do not reply to this email.
                             </p>
                         </td>
                     </tr>
@@ -87,6 +96,9 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset start, DateTimeOffset end)
         {
         var subject = "Appointment Confirmation – Clinix Hospital";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{patientName}</strong>,</p>
@@ -154,17 +166,13 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Manage Appointment</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/patient"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Manage Appointment</a>
                                 </td>
                             </tr>
                         </table>
                     </td>
                 </tr>
-            </table>
-
-            <p style=""margin: 20px 0 0 0; color: {LightTextColor}; font-size: 14px; line-height: 1.6; text-align: center;"">
-                Need help? Call us at <strong style=""color: {TextColor};"">1-800-CLINIX-CARE</strong>
-            </p>";
+            </table>";
 
         return (subject, WrapEmailTemplate(SuccessColor, "✓ CONFIRMED", "Appointment Confirmed", content));
         }
@@ -173,6 +181,9 @@ public static class NotificationTemplates
         string doctorName, string patientName, DateTimeOffset start, DateTimeOffset end, AppointmentType type)
         {
         var subject = $"New Appointment: {patientName} – {start:MMM dd, hh:mm tt}";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{doctorName}</strong>,</p>
@@ -213,7 +224,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/doctor/schedule"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Dashboard</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/provider"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Dashboard</a>
                                 </td>
                             </tr>
                         </table>
@@ -228,6 +239,9 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset oldStart, DateTimeOffset newStart, DateTimeOffset newEnd)
         {
         var subject = "Appointment Rescheduled – Clinix Hospital";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{patientName}</strong>,</p>
@@ -280,7 +294,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Appointment</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/patient"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Appointment</a>
                                 </td>
                             </tr>
                         </table>
@@ -295,6 +309,9 @@ public static class NotificationTemplates
         string doctorName, string patientName, DateTimeOffset oldStart, DateTimeOffset newStart, DateTimeOffset newEnd)
         {
         var subject = $"Appointment Rescheduled: {patientName}";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{doctorName}</strong>,</p>
@@ -324,6 +341,10 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset start, string? reason)
         {
         var subject = "Appointment Cancelled – Clinix Hospital";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
+        reason = Html(reason);
 
         var reasonSection = !string.IsNullOrWhiteSpace(reason)
             ? $@"<table width=""100%"" cellpadding=""0"" cellspacing=""0"" border=""0"" style=""margin: 20px 0;"">
@@ -360,7 +381,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Book New Appointment</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/patient"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Book New Appointment</a>
                                 </td>
                             </tr>
                         </table>
@@ -377,6 +398,9 @@ public static class NotificationTemplates
         string doctorName, string patientName, DateTimeOffset start)
         {
         var subject = $"Appointment Cancelled: {patientName}";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{doctorName}</strong>,</p>
@@ -405,6 +429,9 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset completedAt)
         {
         var subject = "Visit Completed – Clinix Hospital";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{patientName}</strong>,</p>
@@ -442,7 +469,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/patient/dashboard"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Patient Portal</a>
+                                    <a href=""{{{{APP_URL}}}}/patient/dashboard"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Patient Portal</a>
                                 </td>
                             </tr>
                         </table>
@@ -459,6 +486,9 @@ public static class NotificationTemplates
         string doctorName, string patientName, DateTimeOffset completedAt)
         {
         var subject = $"Appointment Completed: {patientName}";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{doctorName}</strong>,</p>
@@ -494,6 +524,9 @@ public static class NotificationTemplates
         {
         var subject = "Appointment Approved – Clinix Hospital";
 
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
+
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{patientName}</strong>,</p>
             
@@ -516,7 +549,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Appointment</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/patient"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">View Appointment</a>
                                 </td>
                             </tr>
                         </table>
@@ -533,6 +566,9 @@ public static class NotificationTemplates
         string doctorName, string patientName, DateTimeOffset start, DateTimeOffset end)
         {
         var subject = $"Appointment Approved: {patientName}";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
 
         var content = $@"
             <p style=""margin: 0 0 30px 0; color: {TextColor}; font-size: 16px; line-height: 1.6;"">Dear <strong>{doctorName}</strong>,</p>
@@ -561,6 +597,10 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset requestedStart, string? reason)
         {
         var subject = "Appointment Request – Alternative Time Needed";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
+        reason = Html(reason);
 
         var reasonSection = !string.IsNullOrWhiteSpace(reason)
             ? $@"<table width=""100%"" cellpadding=""0"" cellspacing=""0"" border=""0"" style=""margin: 20px 0;"">
@@ -596,7 +636,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Choose Alternative Time</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/patient"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Choose Alternative Time</a>
                                 </td>
                             </tr>
                         </table>
@@ -617,6 +657,10 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset dueBy, string? reason)
         {
         var subject = "Follow-Up Appointment Recommended – Clinix Hospital";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
+        reason = Html(reason);
 
         var reasonSection = !string.IsNullOrWhiteSpace(reason)
             ? $@"<table width=""100%"" cellpadding=""0"" cellspacing=""0"" border=""0"" style=""margin: 20px 0;"">
@@ -653,7 +697,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments/schedule"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Schedule Follow-Up</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/schedule"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Schedule Follow-Up</a>
                                 </td>
                             </tr>
                         </table>
@@ -674,6 +718,10 @@ public static class NotificationTemplates
         string patientName, string doctorName, DateTimeOffset dueBy, string? reason)
         {
         var subject = "Reminder: Follow-Up Appointment Due – Clinix Hospital";
+
+        patientName = Html(patientName);
+        doctorName = Html(doctorName);
+        reason = Html(reason);
 
         var reasonSection = !string.IsNullOrWhiteSpace(reason)
             ? $@"<p style=""margin: 16px 0 0 0; color: {TextColor}; font-size: 14px;""><strong>Purpose:</strong> {reason}</p>"
@@ -700,7 +748,7 @@ public static class NotificationTemplates
                         <table cellpadding=""0"" cellspacing=""0"" border=""0"">
                             <tr>
                                 <td align=""center"" style=""border-radius: 6px; background-color: {PrimaryColor};"">
-                                    <a href=""https://www.clinixhms.com/appointments/schedule"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Schedule Now</a>
+                                    <a href=""{{{{APP_URL}}}}/appointments/schedule"" target=""_blank"" style=""display: inline-block; padding: 14px 32px; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: 6px;"">Schedule Now</a>
                                 </td>
                             </tr>
                         </table>
@@ -718,25 +766,25 @@ public static class NotificationTemplates
     // ========================================
 
     public static string AppointmentScheduled_SMS_Patient(string patientName, string doctorName, DateTimeOffset start)
-        => $"Clinix: Appointment confirmed with {doctorName} on {start:MMM dd} at {start:hh:mm tt}. Arrive 15 min early. Manage: clinixhms.com";
+        => $"Clinix: Appointment confirmed with {doctorName} on {start:MMM dd} at {start:hh:mm tt}. Arrive 15 min early. Manage: {{{{APP_URL}}}}";
 
     public static string AppointmentScheduled_SMS_Doctor(string doctorName, string patientName, DateTimeOffset start)
-        => $"Clinix: New appointment - {patientName} scheduled for {start:MMM dd} at {start:hh:mm tt}. View: clinixhms.com/doctor";
+        => $"Clinix: New appointment - {patientName} scheduled for {start:MMM dd} at {start:hh:mm tt}. View: {{{{APP_URL}}}}";
 
     public static string AppointmentRescheduled_SMS_Patient(string patientName, string doctorName, DateTimeOffset newStart)
-        => $"Clinix: Your appointment with {doctorName} moved to {newStart:MMM dd} at {newStart:hh:mm tt}. Questions? Call 1-800-CLINIX-CARE";
+        => $"Clinix: Your appointment with {doctorName} moved to {newStart:MMM dd} at {newStart:hh:mm tt}. Details: {{{{APP_URL}}}}";
 
     public static string AppointmentRescheduled_SMS_Doctor(string patientName, DateTimeOffset newStart)
         => $"Clinix: Appointment with {patientName} rescheduled to {newStart:MMM dd} at {newStart:hh:mm tt}.";
 
     public static string AppointmentCancelled_SMS_Patient(string patientName, DateTimeOffset start)
-        => $"Clinix: Your appointment on {start:MMM dd} at {start:hh:mm tt} has been cancelled. Reschedule: clinixhms.com or call 1-800-CLINIX-CARE";
+        => $"Clinix: Your appointment on {start:MMM dd} at {start:hh:mm tt} has been cancelled. Reschedule: {{{{APP_URL}}}}";
 
     public static string AppointmentCancelled_SMS_Doctor(string patientName, DateTimeOffset start)
         => $"Clinix: Appointment with {patientName} on {start:MMM dd} at {start:hh:mm tt} cancelled. Time slot now available.";
 
     public static string AppointmentCompleted_SMS_Patient(string patientName, string doctorName)
-        => $"Clinix: Visit with {doctorName} completed. Check your portal for results: clinixhms.com/patient";
+        => $"Clinix: Visit with {doctorName} completed. Check your portal for results: {{{{APP_URL}}}}";
 
     public static string AppointmentCompleted_SMS_Doctor(string patientName)
         => $"Clinix: Appointment with {patientName} marked completed. Update visit notes if needed.";
@@ -745,11 +793,8 @@ public static class NotificationTemplates
         => $"Clinix: Great news! {doctorName} approved your appointment for {start:MMM dd} at {start:hh:mm tt}. Arrive 15 min early.";
 
     public static string AppointmentRejected_SMS_Patient(string patientName, string doctorName, DateTimeOffset requestedStart)
-        => $"Clinix: Appointment with {doctorName} for {requestedStart:MMM dd} at {requestedStart:hh:mm tt} not available. Choose alternative: clinixhms.com";
+        => $"Clinix: Appointment with {doctorName} for {requestedStart:MMM dd} at {requestedStart:hh:mm tt} not available. Choose alternative: {{{{APP_URL}}}}";
 
     public static string FollowUpReminder_SMS(string patientName, string doctorName, DateTimeOffset dueBy)
-        => $"Clinix Reminder: Schedule your follow-up with {doctorName} by {dueBy:MMM dd}. Book: clinixhms.com or call 1-800-CLINIX-CARE";
-
-    public static string AppointmentReminder_SMS(string patientName, string doctorName, DateTimeOffset start)
-        => $"Clinix: Your appointment with {doctorName} is tomorrow at {start:hh:mm tt}. Arrive 15 min early. Reschedule: clinixhms.com";
+        => $"Clinix Reminder: Schedule your follow-up with {doctorName} by {dueBy:MMM dd}. Book: {{{{APP_URL}}}}";
     }

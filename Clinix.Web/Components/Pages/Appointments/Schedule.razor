@@ -1,15 +1,22 @@
-﻿@page "/appointments/schedule"
-@attribute [Authorize(Roles ="Patient")]
+@page "/appointments/schedule"
+@page "/appointments/schedule/{PatientId:long}"
+@attribute [Authorize(Roles = "Patient,Receptionist,Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
 @using Clinix.Application.Interfaces
+@using Clinix.Application.Services
 @using Clinix.Domain.Enums
 @using Clinix.Web.Services
 @using Microsoft.AspNetCore.Components.Forms
 @inject IAppointmentAppService AppointmentService
 @inject IProviderAppService ProviderService
 @inject ICurrentUserService CurrentUser
+@inject IFrontDeskService FrontDesk
 @inject NavigationManager Nav
+@implements IDisposable
+@inject ILogger<Schedule> Logger
+
+<PageTitle>Book an appointment – Clinix</PageTitle>
 
 <div class="schedule-appointment-page">
     
@@ -21,14 +28,14 @@
                 </svg>
                 Book an Appointment
             </h1>
-            <p class="page-subtitle">Find a doctor and schedule your medical consultation</p>
+            <p class="page-subtitle">@(_bookingFor is null ? "Find a doctor and schedule your medical consultation" : $"Booking for {_bookingFor}")</p>
         </div>
-        <a href="/appointments/patient" class="btn btn-secondary">
+        <a href="@(_userInfo.IsFrontDesk ? "/front-desk" : "/appointments/patient")" class="btn btn-secondary">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                 <path d="M11 6.5a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm-3 0a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm-5 3a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm3 0a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1z"/>
                 <path d="M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5zM1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4H1z"/>
             </svg>
-            My Appointments
+            @(_userInfo.IsFrontDesk ? "Front Desk" : "My Appointments")
         </a>
     </div>
 
@@ -70,7 +77,6 @@
                                         <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm2-3a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm4 8c0 1-1 1-1 1H3s-1 0-1-1 1-4 6-4 6 3 6 4zm-1-.004c-.001-.246-.154-.986-.832-1.664C11.516 10.68 10.289 10 8 10c-2.29 0-3.516.68-4.168 1.332-.678.678-.83 1.418-.832 1.664h10z"/>
                                     </svg>
                                     <div class="suggestion-content">
-                                        <!-- ✅ Shows Doctor Name -->
                                         <div class="suggestion-name">@suggestion.Name</div>
                                         <div class="suggestion-specialty">@suggestion.Specialty</div>
                                         <div class="suggestion-tags">
@@ -114,7 +120,6 @@
                             <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm2-3a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm4 8c0 1-1 1-1 1H3s-1 0-1-1 1-4 6-4 6 3 6 4zm-1-.004c-.001-.246-.154-.986-.832-1.664C11.516 10.68 10.289 10 8 10c-2.29 0-3.516.68-4.168 1.332-.678.678-.83 1.418-.832 1.664h10z"/>
                         </svg>
                         <div>
-                            <!-- ✅ Shows Doctor Name with title -->
                             <h5 class="doctor-name">@chosen!.Name</h5>
                             <p class="doctor-specialty">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
@@ -156,7 +161,7 @@
                             </svg>
                             Select Date
                         </label>
-                        <InputDate @bind-Value="SelectedDay" class="form-control form-control-lg" />
+                        <InputDate @bind-Value="SelectedDay" @bind-Value:after="ClearSlots" min="@DateTime.Today.ToString("yyyy-MM-dd")" class="form-control form-control-lg" />
                     </div>
                     <div class="load-slots-container">
                         <button type="button" class="btn btn-primary btn-lg" @onclick="LoadSlotsAsync" disabled="@(!CanLoadSlots || LoadingSlots)">
@@ -260,7 +265,7 @@
                             </svg>
                             Additional Notes <span class="text-muted">(Optional)</span>
                         </label>
-                        <InputTextArea @bind-Value="Form.Notes" 
+                        <InputTextArea @bind-Value="Form.Notes" maxlength="1000" 
                                        class="form-control" 
                                        rows="4" 
                                        placeholder="Provide any additional information about your symptoms or concerns..." />
@@ -313,7 +318,7 @@
     private string SearchText
     {
         get => _searchText;
-        set { _searchText = value; _ = OnSearchChangedAsync(value); }
+        set { _searchText = value; _searching = OnSearchChangedAsync(value, after: _searching); }
     }
     
     private List<ProviderDto>? Suggestions;
@@ -326,8 +331,12 @@
     private bool _submitting;
     private string? Error;
 
-    private CurrentUserInfo _userInfo = new(false, "", "", "");
+    private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
     private long _patientId;
+    private string? _bookingFor;
+
+    /// <summary>Only for the front desk. Patients always book for themselves.</summary>
+    [Parameter] public long? PatientId { get; set; }
 
     private bool CanLoadSlots => HasChosen;
     private bool CanSubmit => HasChosen && SelectedSlot.HasValue;
@@ -342,40 +351,94 @@
             return;
         }
 
-        if (long.TryParse(_userInfo.PatientId, out var patientId))
+        if (_userInfo.IsFrontDesk)
+        {
+            await FindPatientAsync();
+        }
+        else if (_userInfo.PatientId is { } patientId)
         {
             _patientId = patientId;
         }
         else
         {
-            Error = "Patient ID not found. Please complete your profile.";
+            Error = "Your patient record could not be found. Please contact the clinic.";
         }
     }
 
-    private async Task OnSearchChangedAsync(string text)
+    private async Task FindPatientAsync()
     {
+        if (PatientId is not { } id)
+        {
+            Nav.NavigateTo("/front-desk");
+            return;
+        }
+
+        try
+        {
+            if (await FrontDesk.GetPatientAsync(id) is { } patient)
+            {
+                _patientId = patient.PatientId;
+                _bookingFor = $"{patient.Name}, {patient.Phone}";
+            }
+            else
+            {
+                Error = "This patient does not exist.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Error = UserMessage.For(ex, Logger);
+        }
+    }
+
+    private CancellationTokenSource? _search;
+    private Task _searching = Task.CompletedTask;
+
+    // Waits for a pause in typing, and a newer search replaces an older one.
+    // Without this every keystroke starts a query, and two at once on the same
+    // database connection fail.
+    private async Task OnSearchChangedAsync(string text, Task after)
+    {
+        _search?.Cancel();
+        var current = _search = new CancellationTokenSource();
+
         if (string.IsNullOrWhiteSpace(text) || text.Length < 2)
         { 
             ShowSuggestions = false; 
             Suggestions = null; 
+            await after;
             return; 
         }
         
         try
         {
-            var request = new ProviderRecommendationRequest(text, Form.Type, null);
-            Suggestions = await ProviderService.RecommendAsync(request);
+            // Always first, so the newest search waits for every older one.
+            // It never throws: every failure is handled below.
+            await after;
+            await Task.Delay(250, current.Token);
+
+            var found = await ProviderService.RecommendAsync(
+                new ProviderRecommendationRequest(text, Form.Type, null), current.Token);
+            if (current.IsCancellationRequested) return;
+
+            Suggestions = found;
             ShowSuggestions = true;
+        }
+        catch (Exception) when (current.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
-            Error = $"Search failed: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
             Suggestions = new List<ProviderDto>();
             ShowSuggestions = false;
         }
         
         StateHasChanged();
     }
+
+    public void Dispose() => _search?.Cancel();
 
     private void SelectProvider(ProviderDto provider)
     {
@@ -411,13 +474,20 @@
         }
         catch (Exception ex)
         {
-            Error = $"Failed to load slots: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
             Slots = null;
         }
         finally
         {
             LoadingSlots = false;
         }
+    }
+
+    // The slots on screen belong to the previous date.
+    private void ClearSlots()
+    {
+        Slots = null;
+        SelectedSlot = null;
     }
 
     private void PickSlot((DateTimeOffset Start, DateTimeOffset End) s)
@@ -438,7 +508,7 @@
 
         if (_patientId == 0)
         {
-            Error = "Patient ID not found. Please log in again.";
+            Error = "Your patient record could not be found. Please contact the clinic.";
             return;
         }
 
@@ -458,9 +528,15 @@
             var created = await AppointmentService.ScheduleAsync(request);
             Nav.NavigateTo($"/appointments/{created.Id}");
         }
+        catch (SlotUnavailableException ex)
+        {
+            // Show what is still free instead of leaving the taken slot on screen.
+            await LoadSlotsAsync();
+            Error = ex.Message;
+        }
         catch (Exception ex) 
         { 
-            Error = $"Failed to book appointment: {ex.Message}";
+            Error = UserMessage.For(ex, Logger);
         }
         finally
         {

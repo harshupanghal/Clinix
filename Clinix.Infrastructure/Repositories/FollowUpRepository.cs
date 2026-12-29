@@ -18,11 +18,11 @@ public sealed class FollowUpRepository : IFollowUpRepository
         _db.FollowUps.FirstOrDefaultAsync(f => f.Id == id, ct);
 
     public Task<List<FollowUp>> GetByAppointmentAsync(long appointmentId, CancellationToken ct = default) =>
-        _db.FollowUps.Where(f => f.AppointmentId == appointmentId).OrderBy(f => f.DueBy).ToListAsync(ct);
+        _db.FollowUps.AsNoTracking().Where(f => f.AppointmentId == appointmentId).OrderBy(f => f.DueBy).ToListAsync(ct);
 
     public Task<List<FollowUp>> GetPendingDueAsync(DateTimeOffset upTo, CancellationToken ct = default) =>
         _db.FollowUps
-            .Where(f => f.Status == FollowUpStatus.Pending && f.DueBy <= upTo)
+            .Where(f => f.Status == FollowUpStatus.Pending && f.LastRemindedAt == null && f.DueBy <= upTo)
             .OrderBy(f => f.DueBy)
             .Take(PendingDueScanLimit)
             .ToListAsync(ct);

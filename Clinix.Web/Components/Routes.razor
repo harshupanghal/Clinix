@@ -1,35 +1,17 @@
-﻿@using Blazored.Toast
-@using Microsoft.AspNetCore.Components.Authorization
+<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
+            <NotAuthorized>
+                <div class="m-4">
+                    <h1 class="h3">Not authorized</h1>
+                    <p>
+                        You don't have access to this page. Please
+                        <a href="/login">sign in</a> with an account that has the required permissions.
+                    </p>
+                </div>
+            </NotAuthorized>
+        </AuthorizeRouteView>
 
- <CascadingAuthenticationState> 
-    <Router AppAssembly="typeof(Program).Assembly" >
-        <Found Context="routeData">
-            <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
-                <NotAuthorized>
-                    <div class="m-4">
-                        <h3>Not authorized</h3>
-                        <p>
-                            You don't have access to this page. Please
-                            <a href="/login">login</a> with an account that has the required permissions.
-                        </p>
-                    </div>
-                </NotAuthorized>
-                <Authorizing>
-                    <div class="m-4">
-                        <p>Checking permissions…</p>
-                    </div>
-                </Authorizing>
-            </AuthorizeRouteView>
-
-            <FocusOnNavigate RouteData="routeData" Selector="h1" />
-        </Found>
-
-        <NotFound>
-            <LayoutView Layout="typeof(Layout.MainLayout)">
-                <p>Sorry, there's nothing at this address.</p>
-            </LayoutView>
-        </NotFound>
-    </Router>
- </CascadingAuthenticationState> 
-
-
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+</Router>
