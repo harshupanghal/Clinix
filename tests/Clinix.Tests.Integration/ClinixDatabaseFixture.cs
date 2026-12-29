@@ -100,6 +100,20 @@ public sealed class ClinixDatabaseFixture : IAsyncLifetime
         return scope;
         }
 
+    /// <summary>Calls one service as one person, in a scope of its own.</summary>
+    public async Task AsAsync<TService>(Actor actor, Func<TService, Task> act) where TService : notnull
+        {
+        using var scope = CreateScope(actor);
+        await act(scope.ServiceProvider.GetRequiredService<TService>());
+        }
+
+    /// <inheritdoc cref="AsAsync{TService}(Actor, Func{TService, Task})"/>
+    public async Task<T> AsAsync<TService, T>(Actor actor, Func<TService, Task<T>> act) where TService : notnull
+        {
+        using var scope = CreateScope(actor);
+        return await act(scope.ServiceProvider.GetRequiredService<TService>());
+        }
+
     public async Task DisposeAsync()
         {
         if (_unavailableReason is not null) return;

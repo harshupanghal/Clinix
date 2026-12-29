@@ -21,6 +21,7 @@ public class UserManagementService : IUserManagementService
     private readonly IProviderRepository _providerRepo;
     private readonly IAppointmentRepository _appointments;
     private readonly AccessGuard _guard;
+    private readonly IAccessLog _accessLog;
     private readonly IUnitOfWork _uow;
     private readonly TimeProvider _clock;
     private readonly ILogger<UserManagementService> _logger;
@@ -33,6 +34,7 @@ public class UserManagementService : IUserManagementService
         IProviderRepository providerRepo,
         IAppointmentRepository appointments,
         AccessGuard guard,
+        IAccessLog accessLog,
         IUnitOfWork uow,
         TimeProvider clock,
         ILogger<UserManagementService> logger)
@@ -44,6 +46,7 @@ public class UserManagementService : IUserManagementService
         _providerRepo = providerRepo;
         _appointments = appointments;
         _guard = guard;
+        _accessLog = accessLog;
         _uow = uow;
         _clock = clock;
         _logger = logger;
@@ -98,13 +101,16 @@ public class UserManagementService : IUserManagementService
 
     public async Task<UserDetailDto?> GetUserDetailAsync(long userId, CancellationToken ct = default)
         {
-        await _guard.RequireAdminAsync(ct);
+        var admin = await _guard.RequireAdminAsync(ct);
 
         var user = await _userRepo.GetByIdIncludingDeletedAsync(userId, ct);
         if (user is null) return null;
 
         var doctor = user.Role == Roles.Doctor ? await _doctorRepo.GetByUserIdAsync(userId, ct) : null;
         var patient = user.Role == Roles.Patient ? await _patientRepo.GetByUserIdAsync(userId, ct) : null;
+        if (patient is not null)
+            await _accessLog.ViewedAsync(admin, "Patient profile", patient.PatientId, patient.PatientId, ct);
+
         var staff = user.Role == Roles.Staff ? await _staffRepo.GetByUserIdAsync(userId, ct) : null;
 
         return new UserDetailDto(

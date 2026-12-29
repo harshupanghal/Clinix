@@ -34,11 +34,42 @@ public sealed class AccessGuard
         return actor.IsAdmin || IsPatient(actor, patientId) ? actor : throw new ForbiddenException();
         }
 
+    /// <summary>Reception, or an administrator.</summary>
+    public Task<Actor> RequireFrontDeskAsync(CancellationToken ct = default)
+        => RequireAnyRoleAsync(ct, Roles.Admin, Roles.Receptionist);
+
+    /// <summary>The pharmacy, or an administrator.</summary>
+    public Task<Actor> RequirePharmacyAsync(CancellationToken ct = default)
+        => RequireAnyRoleAsync(ct, Roles.Admin, Roles.Chemist);
+
+    /// <summary>The patient themselves, or someone who arranges appointments for them.</summary>
+    public async Task<Actor> RequirePatientOrFrontDeskAsync(long patientId, CancellationToken ct = default)
+        {
+        var actor = await RequireSignedInAsync(ct);
+        return actor.IsAdmin || actor.IsInRole(Roles.Receptionist) || IsPatient(actor, patientId)
+            ? actor
+            : throw new ForbiddenException();
+        }
+
+    /// <summary>Either party to the appointment, or someone who arranges appointments for them.</summary>
+    public async Task<Actor> RequireAppointmentPartyOrFrontDeskAsync(Appointment appointment, CancellationToken ct = default)
+        {
+        var actor = await RequireSignedInAsync(ct);
+        return actor.IsInRole(Roles.Receptionist) ? actor : await RequireAppointmentPartyAsync(appointment, ct);
+        }
+
     /// <summary>The doctor who owns this calendar, or an administrator.</summary>
     public async Task<Actor> RequireProviderAsync(long providerId, CancellationToken ct = default)
         {
         var actor = await RequireSignedInAsync(ct);
         return actor.IsAdmin || IsProvider(actor, providerId) ? actor : throw new ForbiddenException();
+        }
+
+    /// <summary>Only the doctor who sees the patient. Administrators do not write medical records.</summary>
+    public async Task<Actor> RequireTreatingDoctorAsync(long providerId, CancellationToken ct = default)
+        {
+        var actor = await RequireSignedInAsync(ct);
+        return IsProvider(actor, providerId) ? actor : throw new ForbiddenException();
         }
 
     /// <summary>Either party to the appointment, or an administrator.</summary>

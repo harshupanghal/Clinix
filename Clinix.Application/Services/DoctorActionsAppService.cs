@@ -67,14 +67,13 @@ public sealed class DoctorActionsAppService : IDoctorActionsAppService
 
             var provider = await _providers.GetByIdAsync(target.ProviderId, token)
                 ?? throw new KeyNotFoundException("Provider not found.");
-            var week = await _availability.GetWeekAsync(provider, token);
-
             var day = DateOnly.FromDateTime(target.When.Start.LocalDateTime);
             var horizon = Common.ClinicTime.At(day.AddDays(MaxDaysToSpill + 1), TimeSpan.Zero);
 
             // Range-lock the calendar first, so nobody can book into a gap we are about to use.
             await _appointments.GetBlockingConflictIdsWithLockAsync(
                 provider.Id, target.When.Start, horizon, ct: token);
+            var week = await _availability.GetWeekAsync(provider, token);
 
             var open = await _appointments.GetOpenFromAsync(provider.Id, target.When.Start, horizon, token);
             if (open.All(a => a.Id != target.Id))

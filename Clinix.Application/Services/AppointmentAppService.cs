@@ -38,7 +38,9 @@ public sealed class AppointmentAppService : IAppointmentAppService
     private readonly IAppointmentRepository _appointments;
     private readonly IProviderRepository _providers;
     private readonly ProviderAvailability _availability;
+    private readonly ITimeOffRepository _timeOff;
     private readonly AccessGuard _guard;
+    private readonly IAccessLog _accessLog;
     private readonly IUnitOfWork _uow;
     private readonly TimeProvider _clock;
     private readonly ILogger<AppointmentAppService> _logger;
@@ -47,7 +49,9 @@ public sealed class AppointmentAppService : IAppointmentAppService
         IAppointmentRepository appointments,
         IProviderRepository providers,
         ProviderAvailability availability,
+        ITimeOffRepository timeOff,
         AccessGuard guard,
+        IAccessLog accessLog,
         IUnitOfWork uow,
         TimeProvider clock,
         ILogger<AppointmentAppService> logger)
@@ -55,7 +59,9 @@ public sealed class AppointmentAppService : IAppointmentAppService
         _appointments = appointments;
         _providers = providers;
         _availability = availability;
+        _timeOff = timeOff;
         _guard = guard;
+        _accessLog = accessLog;
         _uow = uow;
         _clock = clock;
         _logger = logger;
@@ -76,7 +82,7 @@ public sealed class AppointmentAppService : IAppointmentAppService
     /// </summary>
     public async Task<AppointmentDto> ScheduleAsync(ScheduleAppointmentRequest request, CancellationToken ct = default)
         {
-        await _guard.RequirePatientAsync(request.PatientId, ct);
+        await _guard.RequirePatientOrFrontDeskAsync(request.PatientId, ct);
 
         if (request.Notes?.Length > MaxNotesLength)
             throw new BusinessRuleException($"Notes cannot be longer than {MaxNotesLength} characters.");
@@ -116,7 +122,7 @@ public sealed class AppointmentAppService : IAppointmentAppService
         var current = await _appointments.GetForDisplayAsync(request.AppointmentId, ct)
             ?? throw new KeyNotFoundException("Appointment not found.");
 
-        await _guard.RequireAppointmentPartyAsync(current, ct);
+        await _guard.RequireAppointmentPartyOrFrontDeskAsync(current, ct);
         await EnsureBookableAsync(current.ProviderId, request.NewStart, request.NewEnd, ct);
 
         var range = new DateRange(request.NewStart, request.NewEnd);
@@ -145,7 +151,7 @@ public sealed class AppointmentAppService : IAppointmentAppService
             var appointment = await _appointments.GetByIdAsync(request.AppointmentId, token);
             if (appointment is null) return false;
 
-            await _guard.RequireAppointmentPartyAsync(appointment, token);
+            await _guard.RequireAppointmentPartyOrFrontDeskAsync(appointment, token);
             appointment.Cancel(request.Reason?.Trim());
             return true;
         }, ct: ct);
@@ -183,7 +189,7 @@ public sealed class AppointmentAppService : IAppointmentAppService
 
     public async Task<List<AppointmentSummaryDto>> GetByPatientAsync(long patientId, CancellationToken ct = default)
         {
-        await _guard.RequirePatientAsync(patientId, ct);
+        await _guard.RequirePatientOrFrontDeskAsync(patientId, ct);
         return (await _appointments.GetByPatientAsync(patientId, ct)).Select(a => a.ToSummaryDto()).ToList();
         }
 
@@ -192,7 +198,8 @@ public sealed class AppointmentAppService : IAppointmentAppService
         var appointment = await _appointments.GetForDisplayAsync(id, ct);
         if (appointment is null) return null;
 
-        await _guard.RequireAppointmentPartyAsync(appointment, ct);
+        var actor = await _guard.RequireAppointmentPartyOrFrontDeskAsync(appointment, ct);
+        await _accessLog.ViewedAsync(actor, "Appointment", appointment.Id, appointment.PatientId, ct);
         return appointment.ToDto();
         }
 
@@ -224,6 +231,12 @@ public sealed class AppointmentAppService : IAppointmentAppService
             providerId, range.Start, range.End, excludeAppointmentId, ct);
 
         if (conflicts.Count > 0) throw new SlotUnavailableException(SlotTaken);
+
+        // Checked again now that the calendar is locked: the doctor may have
+        // recorded time off since the availability was read.
+        var day = DateOnly.FromDateTime(range.Start.LocalDateTime);
+        if ((await _timeOff.GetFromAsync(providerId, day, ct)).Any(t => t.Covers(day)))
+            throw new SlotUnavailableException("The doctor is not available on that day. Please choose another one.");
         }
 
     private async Task<Appointment> RunSlotTransactionAsync(

@@ -44,7 +44,8 @@ services.AddDbContext<ClinixDbContext>((provider, options) =>
     options.UseSqlServer(connectionString, sql => sql.EnableRetryOnFailure());
 
     // Captures domain events into the outbox inside the caller's transaction.
-    options.AddInterceptors(new DomainEventSaveChangesInterceptor());
+    // The second one logs who changed what.
+    options.AddInterceptors(new DomainEventSaveChangesInterceptor(), new AuditSaveChangesInterceptor(provider));
 });
 
 services.AddDataProtection()
@@ -66,11 +67,13 @@ services.AddScoped<IAppointmentRepository, AppointmentRepository>();
 services.AddScoped<IFollowUpRepository, FollowUpRepository>();
 services.AddScoped<IProviderRepository, ProviderRepository>();
 services.AddScoped<IDoctorScheduleRepository, DoctorScheduleRepository>();
+services.AddScoped<ITimeOffRepository, TimeOffRepository>();
 services.AddScoped<IUnitOfWork, UnitOfWork>();
 
 // APPLICATION SERVICES
 services.AddScoped<IActorProvider, ActorProvider>();
 services.AddScoped<AccessGuard>();
+services.AddSingleton<IAccessLog, AccessLog>();
 services.AddScoped<ProviderAvailability>();
 services.AddScoped<IAuthenticationService, AuthenticationService>();
 services.AddScoped<IAccountService, AccountService>();
@@ -83,6 +86,11 @@ services.AddScoped<IFollowUpAppService, FollowUpAppService>();
 services.AddScoped<IProviderAppService, ProviderAppService>();
 services.AddScoped<IDoctorActionsAppService, DoctorActionsAppService>();
 services.AddScoped<IAdminScheduleAppService, AdminScheduleAppService>();
+services.AddScoped<ITimeOffAppService, TimeOffAppService>();
+services.AddScoped<IVisitService, VisitService>();
+services.AddScoped<IPharmacyService, PharmacyService>();
+services.AddScoped<IFrontDeskService, FrontDeskService>();
+services.AddScoped<IAuditLogService, AuditLogService>();
 
 // NOTIFICATIONS
 services.AddSingleton<INotificationSender, RealNotificationSender>();

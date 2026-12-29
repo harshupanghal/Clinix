@@ -20,6 +20,9 @@ public sealed class Appointment : Entity
     public string? Notes { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? UpdatedAt { get; private set; }
+
+    /// <summary>When the front desk recorded that the patient had arrived.</summary>
+    public DateTimeOffset? CheckedInAt { get; private set; }
     public List<FollowUp> FollowUps { get; private set; } = new();
 
     /// <summary>Optimistic concurrency token; EF throws DbUpdateConcurrencyException on a lost update.</summary>
@@ -54,6 +57,7 @@ public sealed class Appointment : Entity
             throw new DomainRuleException($"Cannot reschedule an appointment that is {Describe(Status)}.");
         var prev = When.Start;
         When = newWhen;
+        if (prev.LocalDateTime.Date != newWhen.Start.LocalDateTime.Date) CheckedInAt = null;
         UpdatedAt = DateTimeOffset.UtcNow;
         Raise(new AppointmentRescheduled(Id, prev, newWhen.Start));
         }
@@ -92,6 +96,29 @@ public sealed class Appointment : Entity
             throw new DomainRuleException("An appointment cannot be a no-show before it starts.");
 
         Status = AppointmentStatus.NoShow;
+        UpdatedAt = DateTimeOffset.UtcNow;
+        }
+
+    /// <summary>Records that the patient has arrived. Only possible on the day itself.</summary>
+    public void CheckIn(DateTimeOffset now)
+        {
+        if (CheckedInAt is not null) return;
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot check in for an appointment that is {Describe(Status)}.");
+        if (now.LocalDateTime.Date != When.Start.LocalDateTime.Date)
+            throw new DomainRuleException("Patients can only be checked in on the day of the appointment.");
+
+        CheckedInAt = now;
+        UpdatedAt = DateTimeOffset.UtcNow;
+        }
+
+    /// <summary>Takes back a check-in made by mistake.</summary>
+    public void UndoCheckIn()
+        {
+        if (CheckedInAt is null) return;
+        if (!Status.BlocksSlot())
+            throw new DomainRuleException($"Cannot change the arrival of an appointment that is {Describe(Status)}.");
+        CheckedInAt = null;
         UpdatedAt = DateTimeOffset.UtcNow;
         }
 

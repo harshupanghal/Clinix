@@ -1,0 +1,369 @@
+@page "/appointments/{Id:long}/visit"
+@attribute [Authorize(Roles = "Doctor,Patient,Admin")]
+@rendermode InteractiveServer
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
+@using Clinix.Domain.Enums
+@using Clinix.Web.Services
+@inject IVisitService Visits
+@inject IAppointmentAppService Appointments
+@inject ICurrentUserService CurrentUser
+@inject ILogger<Visit> Logger
+
+<PageTitle>Visit – Clinix</PageTitle>
+
+<div class="clinic-page">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4 d-print-none">
+        <div>
+            <a class="small text-decoration-none" href="/appointments/@Id"><i class="bi bi-arrow-left"></i> Appointment</a>
+            <h1 class="h3 mb-0">Visit record</h1>
+        </div>
+        @if (_page?.Visit is not null)
+        {
+            <button type="button" class="btn btn-secondary" data-print><i class="bi bi-printer me-2"></i>Print</button>
+        }
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger d-print-none" role="alert">@_error</div>
+    }
+    @if (_done is not null)
+    {
+        <div class="alert alert-success d-print-none" role="status">@_done</div>
+    }
+
+    @if (_loading)
+    {
+        <div class="text-center py-5"><div class="spinner-border text-primary" role="status"></div></div>
+    }
+    else if (_page is not null)
+    {
+        @if (_isStaffView)
+        {
+            <div class="card mb-4 d-print-none">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between flex-wrap gap-2">
+                        <div>
+                            <h2 class="h5 mb-1">@_page.Patient.Name</h2>
+                            <div class="text-muted">@PatientFacts</div>
+                        </div>
+                        <div class="text-end">
+                            <StatusBadge Status="_page.Appointment.Status" />
+                            <div class="text-muted small mt-1">@_page.Appointment.Start.LocalDateTime.ToString("ddd dd MMM yyyy, hh:mm tt")</div>
+                        </div>
+                    </div>
+                    <div class="alert @(HasAllergies ? "alert-danger" : "alert-info") mt-3 mb-2">
+                        <strong>Allergies:</strong> @(HasAllergies ? _page.Patient.KnownAllergies : "None recorded. Ask the patient.")
+                    </div>
+                    <div class="small"><strong>Existing conditions:</strong> @(string.IsNullOrWhiteSpace(_page.Patient.ExistingConditions) ? "None recorded" : _page.Patient.ExistingConditions)</div>
+                    @if (!string.IsNullOrWhiteSpace(_page.Appointment.Notes))
+                    {
+                        <div class="small mt-1"><strong>Booking notes:</strong> @_page.Appointment.Notes</div>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (_page.CanEdit)
+        {
+            <EditForm Model="_form" OnValidSubmit="() => SaveAsync(complete: false)" class="d-print-none">
+                <div class="card mb-4">
+                    <div class="card-header">Findings</div>
+                    <div class="card-body">
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label class="form-label" for="complaint">Complaint</label>
+                                <InputTextArea id="complaint" class="form-control" rows="3" maxlength="1000" @bind-Value="_form.Complaint" />
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="diagnosis">Diagnosis <span class="text-danger">*</span></label>
+                                <InputTextArea id="diagnosis" class="form-control" rows="3" maxlength="1000" @bind-Value="_form.Diagnosis" />
+                            </div>
+                            <div class="col-6 col-md-2">
+                                <label class="form-label" for="temperature">Temperature °C</label>
+                                <InputNumber id="temperature" class="form-control" step="0.1" @bind-Value="_form.Temperature" />
+                            </div>
+                            <div class="col-6 col-md-2">
+                                <label class="form-label" for="systolic">BP upper</label>
+                                <InputNumber id="systolic" class="form-control" @bind-Value="_form.Systolic" />
+                            </div>
+                            <div class="col-6 col-md-2">
+                                <label class="form-label" for="diastolic">BP lower</label>
+                                <InputNumber id="diastolic" class="form-control" @bind-Value="_form.Diastolic" />
+                            </div>
+                            <div class="col-6 col-md-2">
+                                <label class="form-label" for="pulse">Pulse</label>
+                                <InputNumber id="pulse" class="form-control" @bind-Value="_form.Pulse" />
+                            </div>
+                            <div class="col-6 col-md-2">
+                                <label class="form-label" for="weight">Weight kg</label>
+                                <InputNumber id="weight" class="form-control" step="0.1" @bind-Value="_form.Weight" />
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label" for="advice">Advice to the patient</label>
+                                <InputTextArea id="advice" class="form-control" rows="3" maxlength="2000" @bind-Value="_form.Advice" />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card mb-4">
+                    <div class="card-header">Prescription</div>
+                    <div class="card-body">
+                        @if (_medicinesLocked)
+                        {
+                            <div class="alert alert-info">The pharmacy has already handled this prescription, so it can no longer change.</div>
+                        }
+                        <datalist id="stocked-medicines">
+                            @foreach (var medicine in _stocked)
+                            {
+                                <option value="@medicine.Name">@medicine.CurrentStock @medicine.Unit in stock</option>
+                            }
+                        </datalist>
+                        <fieldset disabled="@_medicinesLocked">
+                            @foreach (var line in _form.Medicines)
+                            {
+                                <div class="row g-2 align-items-end mb-3 medicine-line" @key="line">
+                                    <div class="col-md-3">
+                                        <label class="form-label">Medicine
+                                            <InputText class="form-control" list="stocked-medicines" maxlength="200" @bind-Value="line.Medicine" />
+                                        </label>
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">How to take it
+                                            <InputText class="form-control" maxlength="200" placeholder="1 tablet, twice a day" @bind-Value="line.Dosage" />
+                                        </label>
+                                    </div>
+                                    <div class="col-3 col-md-1">
+                                        <label class="form-label">Days
+                                            <InputNumber class="form-control" min="1" @bind-Value="line.Days" />
+                                        </label>
+                                    </div>
+                                    <div class="col-3 col-md-1">
+                                        <label class="form-label">Quantity
+                                            <InputNumber class="form-control" min="1" @bind-Value="line.Quantity" />
+                                        </label>
+                                    </div>
+                                    <div class="col-6 col-md-3">
+                                        <label class="form-label">Instructions
+                                            <InputText class="form-control" maxlength="300" placeholder="After food" @bind-Value="line.Instructions" />
+                                        </label>
+                                    </div>
+                                    <div class="col-md-1">
+                                        <button type="button" class="btn btn-sm btn-outline-danger mb-2" title="Remove medicine" @onclick="() => _form.Medicines.Remove(line)">
+                                            <i class="bi bi-trash"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _form.Medicines.Add(new())">
+                                <i class="bi bi-plus-lg me-1"></i>Add medicine
+                            </button>
+                        </fieldset>
+                    </div>
+                    <div class="card-footer d-flex flex-wrap gap-2">
+                        @if (_page.Appointment.Status.BlocksSlot())
+                        {
+                            <button type="button" class="btn btn-success" disabled="@_busy" @onclick="() => SaveAsync(complete: true)">Save and complete visit</button>
+                            <button type="submit" class="btn btn-secondary" disabled="@_busy">Save draft</button>
+                            <span class="text-muted small align-self-center">The patient and the pharmacy see this once the visit is complete.</span>
+                        }
+                        else
+                        {
+                            <button type="submit" class="btn btn-primary" disabled="@_busy">Save changes</button>
+                            <span class="text-muted small align-self-center">You can change this for 24 hours after the visit. After that you can add corrections.</span>
+                        }
+                    </div>
+                </div>
+            </EditForm>
+
+            @if (_page.Visit is not null)
+            {
+                <div class="d-none d-print-block"><VisitSummary Page="_page" /></div>
+            }
+        }
+        else if (_page.Visit is not null)
+        {
+            <VisitSummary Page="_page" />
+
+            @if (_page.CanCorrect)
+            {
+                <div class="card mt-4 d-print-none">
+                    <div class="card-body">
+                        <label class="form-label" for="correction">Add a correction</label>
+                        <textarea id="correction" class="form-control" rows="2" maxlength="1000" @bind="_correction"></textarea>
+                        <button type="button" class="btn btn-primary mt-3" disabled="@_busy" @onclick="CorrectAsync">Add correction</button>
+                    </div>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="alert alert-info">
+                @(_page.Appointment.Status == AppointmentStatus.Completed
+                    ? "The doctor did not write a record for this visit."
+                    : "The record appears here once the doctor has completed the visit.")
+            </div>
+        }
+
+        @if (_page.History.Count > 0)
+        {
+            <div class="card mt-4 d-print-none">
+                <div class="card-header">Earlier visits</div>
+                <div class="table-responsive">
+                    <table class="table mb-0">
+                        <thead><tr><th>Date</th><th>Doctor</th><th>Diagnosis</th><th>Medicines</th></tr></thead>
+                        <tbody>
+                            @foreach (var past in _page.History)
+                            {
+                                <tr>
+                                    <td class="text-nowrap">@past.Date.LocalDateTime.ToString("dd MMM yyyy")</td>
+                                    <td>@past.DoctorName</td>
+                                    <td>@past.Diagnosis</td>
+                                    <td>
+                                        @foreach (var medicine in past.Medicines)
+                                        {
+                                            <div>@medicine</div>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public long Id { get; set; }
+
+    private sealed class FormModel
+    {
+        public string? Complaint { get; set; }
+        public string? Diagnosis { get; set; }
+        public string? Advice { get; set; }
+        public decimal? Temperature { get; set; }
+        public int? Systolic { get; set; }
+        public int? Diastolic { get; set; }
+        public int? Pulse { get; set; }
+        public decimal? Weight { get; set; }
+        public List<MedicineLine> Medicines { get; set; } = [];
+    }
+
+    private sealed class MedicineLine
+    {
+        public string? Medicine { get; set; }
+        public string? Dosage { get; set; }
+        public int? Days { get; set; }
+        public int Quantity { get; set; } = 1;
+        public string? Instructions { get; set; }
+    }
+
+    private VisitPageDto? _page;
+    private List<StockedMedicineDto> _stocked = [];
+    private FormModel _form = new();
+    private bool _medicinesLocked, _isStaffView, _busy;
+    private bool _loading = true;
+    private string? _error, _done, _correction;
+
+    private bool HasAllergies => _page?.Patient.KnownAllergies is { } text
+        && !string.IsNullOrWhiteSpace(text) && !text.Trim().Equals("none", StringComparison.OrdinalIgnoreCase);
+
+    private string PatientFacts => string.Join(" · ", new[]
+    {
+        _page!.Patient.Age is { } age ? $"{age} years" : null,
+        _page.Patient.Gender, _page.Patient.BloodGroup, _page.Patient.Phone
+    }.Where(t => !string.IsNullOrWhiteSpace(t)));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _isStaffView = (await CurrentUser.GetCurrentUserAsync()).Role != Roles.Patient;
+
+        try
+        {
+            await LoadAsync();
+            if (_page?.CanEdit == true) _stocked = await Visits.GetStockedMedicinesAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _page = await Visits.GetAsync(Id);
+        if (_page is null)
+        {
+            _error = "This appointment does not exist.";
+            return;
+        }
+
+        var visit = _page.Visit;
+        _medicinesLocked = visit?.MedicinesLocked == true;
+        _form = new FormModel
+        {
+            Complaint = visit?.Complaint,
+            Diagnosis = visit?.Diagnosis,
+            Advice = visit?.Advice,
+            Temperature = visit?.TemperatureC,
+            Systolic = visit?.Systolic,
+            Diastolic = visit?.Diastolic,
+            Pulse = visit?.Pulse,
+            Weight = visit?.WeightKg,
+            Medicines = visit?.Medicines.Select(m => new MedicineLine
+            {
+                Medicine = m.Medicine, Dosage = m.Dosage, Days = m.Days, Quantity = m.Quantity, Instructions = m.Instructions
+            }).ToList() ?? []
+        };
+    }
+
+    private Task SaveAsync(bool complete) => RunAsync(async () =>
+    {
+        await Visits.SaveAsync(new SaveVisitRequest(
+            Id, _form.Diagnosis ?? "", _form.Complaint, _form.Advice,
+            _form.Temperature, _form.Systolic, _form.Diastolic, _form.Pulse, _form.Weight,
+            _form.Medicines
+                .Where(m => !string.IsNullOrWhiteSpace(m.Medicine) || !string.IsNullOrWhiteSpace(m.Dosage))
+                .Select(m => new MedicineRequest(m.Medicine ?? "", m.Dosage ?? "", m.Quantity, m.Days, m.Instructions))
+                .ToList()));
+
+        if (complete) await Appointments.CompleteAsync(new CompleteAppointmentRequest(Id));
+    }, complete ? "Visit completed. The patient can now read the record." : "Saved.");
+
+    private Task CorrectAsync() => RunAsync(async () =>
+    {
+        await Visits.AddCorrectionAsync(Id, _correction ?? "");
+        _correction = null;
+    }, "Correction added.");
+
+    private async Task RunAsync(Func<Task> action, string done)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = _done = null;
+
+        try
+        {
+            await action();
+            await LoadAsync();
+            _done = done;
+        }
+        catch (Exception ex)
+        {
+            // The form keeps what was typed.
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

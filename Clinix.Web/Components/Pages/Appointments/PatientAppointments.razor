@@ -1,6 +1,6 @@
 @page "/appointments/patient"
 @page "/appointments/patient/{PatientId:long}"
-@attribute [Authorize(Roles = "Patient,Admin")]
+@attribute [Authorize(Roles = "Patient,Receptionist,Admin")]
 @rendermode InteractiveServer
 @using Clinix.Application.DTOs
 @using Clinix.Application.Interfaces
@@ -22,11 +22,11 @@
                     <path d="M11 6.5a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm-3 0a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm-5 3a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1zm3 0a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-1a.5.5 0 0 1-.5-.5v-1z"/>
                     <path d="M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5zM1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4H1z"/>
                 </svg>
-                @(_userInfo.Role == Roles.Admin ? "Patient Appointments" : "My Appointments")
+                @(_userInfo.IsFrontDesk ? "Patient Appointments" : "My Appointments")
             </h1>
             <p class="page-subtitle">View and manage your medical appointments</p>
         </div>
-        <a href="/appointments/schedule" class="btn btn-primary">
+        <a href="@BookingPage" class="btn btn-primary">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                 <path d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4z"/>
             </svg>
@@ -54,12 +54,12 @@
                     <path d="M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5zM1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4H1z"/>
                 </svg>
                 <h5 class="empty-title">No appointments found</h5>
-                <p class="empty-subtitle">You haven't booked any appointments yet. Get started by scheduling your first appointment.</p>
-                <a href="/appointments/schedule" class="btn btn-primary">
+                <p class="empty-subtitle">@(_userInfo.IsFrontDesk ? "This patient has no appointments yet." : "You haven't booked any appointments yet. Get started by scheduling your first appointment.")</p>
+                <a href="@BookingPage" class="btn btn-primary">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                         <path d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4z"/>
                     </svg>
-                    Book Your First Appointment
+                    Book an Appointment
                 </a>
             </div>
         </div>
@@ -165,6 +165,10 @@
                                 </td>
                                 <td>
                                     <div class="action-buttons-sm">
+                                        @if (a.Status == AppointmentStatus.Completed && _userInfo.Role != Roles.Staff)
+                                        {
+                                            <a class="btn btn-sm btn-secondary" href="/appointments/@a.Id/visit">Visit record</a>
+                                        }
                                         <a class="btn btn-sm btn-primary" href="/appointments/@a.Id">
                                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16">
                                                 <path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"/>
@@ -194,6 +198,7 @@
     
     private CurrentUserInfo _userInfo = CurrentUserInfo.Anonymous;
     private long _patientId;
+    private string BookingPage => _userInfo.IsFrontDesk ? $"/appointments/schedule/{_patientId}" : "/appointments/schedule";
     private string _filterStatus = "All";
 
     protected override async Task OnInitializedAsync()
@@ -206,8 +211,8 @@
             return;
         }
 
-        // An administrator can open any patient's list. A patient always gets their own.
-        _patientId = (_userInfo.Role == Roles.Admin ? PatientId : _userInfo.PatientId) ?? 0;
+        // The front desk can open any patient's list. A patient always gets their own.
+        _patientId = (_userInfo.IsFrontDesk ? PatientId : _userInfo.PatientId) ?? 0;
 
         if (_patientId != 0) await LoadAppointmentsAsync();
         else Items = [];

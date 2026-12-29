@@ -1,8 +1,28 @@
 # Clinix — Hospital Management System
 
-A .NET 10 hospital management system covering patient registration, appointment scheduling, clinical follow-ups, and pharmacy inventory — built on a clean-architecture split with a transactional outbox driving asynchronous notifications.
+A .NET 10 hospital management system covering patient registration, appointment scheduling, the front desk, visit records and prescriptions, the pharmacy and its stock, and an audit log — built on a clean-architecture split with a transactional outbox driving asynchronous notifications.
 
 Originally written during an internship, then hardened: the work since has focused on the things that decide whether a scheduling system is trustworthy — correctness under concurrency, reliable message delivery, and authorization that holds at the service boundary rather than in the UI.
+
+---
+
+## What each person does with it
+
+| Who | What they can do |
+|---|---|
+| **Patient** | Find a doctor by symptom, book, move or cancel a visit, read and print the visit record and prescription afterwards. |
+| **Receptionist** | See the day's appointments, check patients in, find or register a patient, and book, move or cancel on their behalf. |
+| **Doctor** | See who has arrived, write the visit record and prescription next to the patient's allergies and earlier visits, set working hours and time off, plan follow-ups. |
+| **Chemist** | Work through open prescriptions, hand out medicines in full or in part, and keep the stock. |
+| **Administrator** | Manage accounts and calendars, and see who opened or changed which record. |
+
+A few rules worth knowing:
+
+- **A visit record locks 24 hours after the visit is completed.** After that the doctor can only add dated corrections below it. A patient sees the record once the visit is completed.
+- **Handing out a medicine takes it out of stock in the same transaction.** Two chemists cannot hand out the same medicine twice, and stock cannot go below zero.
+- **Time off closes the calendar.** If patients are already booked, the doctor is told how many before anything is cancelled. Those patients are notified, without the reason.
+- **Patients registered at the front desk cannot sign in** until an administrator sets a password for them.
+- **Prescriptions stay in the pharmacy's queue for 30 days.**
 
 ---
 
@@ -125,6 +145,7 @@ Both workers run as `IHostedService`, so they receive a real shutdown signal and
 ## Security
 
 - **Authorization at the service boundary.** [`AccessGuard`](Clinix.Application/Security/AccessGuard.cs) decides who may act on a given record inside the application services, so a page that forgets a check still cannot leak or change someone else's data. Pages also fail closed: `Components/Pages/_Imports.razor` applies `[Authorize]` to every routable page, and public pages opt out.
+- **An audit log.** Every change to appointments, visit records, prescriptions, patient profiles, accounts and time off is logged in the same transaction as the change, by an [EF interceptor](Clinix.Infrastructure/Persistence/AuditSaveChangesInterceptor.cs) that new features cannot forget to call. Opening a visit record, prescription, appointment or patient profile is logged too, except a patient's own. Entries name the changed fields but never hold medical values, and a database trigger refuses to change or delete them.
 - **Sessions that can be revoked.** Deactivating a user or changing a password rotates a security stamp, which ends that person's sessions: the next request at the latest 30 seconds later, and an open page within about a minute.
 - **Guess resistance.** Five wrong passwords lock an account for 15 minutes, and sign-in and sign-up are limited to 20 attempts a minute per client address.
 - **A strict content security policy.** Scripts load only from this site and no page has inline script. Responses also carry HSTS, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`. Cookies are `Secure`, `HttpOnly` and `SameSite=Strict`.
@@ -190,8 +211,8 @@ Unit tests need nothing. Integration tests start the real application against a 
 | `Clinix.Application` | Use-case services, DTOs, FluentValidation validators, repository and `IUnitOfWork` interfaces, PII masking. |
 | `Clinix.Infrastructure` | EF Core `DbContext` and migrations, repositories, outbox relay, reminder worker, SMTP/Twilio senders. |
 | `Clinix.Web` | Blazor Server components, authentication, DI composition. |
-| `tests/Clinix.Tests.Unit` | Domain invariants and input rules: appointment and follow-up state machines, `DateRange`, passwords, phone numbers, working hours. |
-| `tests/Clinix.Tests.Integration` | The running application against a real database: concurrency, access control, sign-in, outbox retries, and clicking through the pages. |
+| `tests/Clinix.Tests.Unit` | Domain invariants and input rules: appointment and follow-up state machines, visit records, prescriptions, `DateRange`, passwords, phone numbers, working hours. |
+| `tests/Clinix.Tests.Integration` | The running application against a real database: concurrency, access control, the audit log, dispensing, sign-in, outbox retries, and clicking through the pages. |
 | `deploy`, `Dockerfile`, `docker-compose.yml` | Container image and single-server deployment. |
 
 ---
@@ -218,7 +239,9 @@ Honest list. These are known, not overlooked.
 - **Workers are hosted in the web process.** They should be a separately deployable worker service, so notification throughput scales independently of UI traffic.
 - **The outbox is polled, not pushed.** A broker (RabbitMQ) would cut the up-to-10-second notification latency and remove steady-state polling.
 - **Roles are a string column.** A real `Role`/`Permission`/`UserRole` model with resource-based handlers is needed for anything beyond the current five fixed roles.
-- **No audit trail.** A healthcare system needs an immutable record of who read or changed which patient record.
+- **The audit log has edges.** Lists, such as the front desk's day or the pharmacy's queue, are not logged per patient. The app's database account owns the database, so someone holding its password could remove the trigger. Entries are never deleted, so the table keeps growing.
+- **No drug safety checks.** Allergies are shown to the doctor and the chemist, but nothing compares them with the prescription.
+- **No billing.** Consultation fees are stored but not charged.
 - **Data-protection keys are stored unencrypted in the database.** Anyone who can read the database could forge a session, so access to it has to stay restricted.
 - **One instance.** Blazor Server keeps each session in the memory of one process. Several replicas would need sticky sessions, and rate limits are counted per instance.
 - **No metrics or tracing.** There are health checks and JSON logs, but no OpenTelemetry yet.

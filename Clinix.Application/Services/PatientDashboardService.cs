@@ -16,6 +16,7 @@ public class PatientDashboardService : IPatientDashboardService
     private readonly IUserRepository _userRepo;
     private readonly IPatientRepository _patientRepo;
     private readonly AccessGuard _guard;
+    private readonly IAccessLog _accessLog;
     private readonly IUnitOfWork _uow;
     private readonly ILogger<PatientDashboardService> _logger;
 
@@ -23,12 +24,14 @@ public class PatientDashboardService : IPatientDashboardService
         IUserRepository userRepo,
         IPatientRepository patientRepo,
         AccessGuard guard,
+        IAccessLog accessLog,
         IUnitOfWork uow,
         ILogger<PatientDashboardService> logger)
         {
         _userRepo = userRepo;
         _patientRepo = patientRepo;
         _guard = guard;
+        _accessLog = accessLog;
         _uow = uow;
         _logger = logger;
         }
@@ -38,12 +41,14 @@ public class PatientDashboardService : IPatientDashboardService
     /// </summary>
     public async Task<PatientDashboardDto?> GetDashboardAsync(long userId, CancellationToken ct = default)
         {
-        await _guard.RequireSelfOrAdminAsync(userId, ct);
+        var actor = await _guard.RequireSelfOrAdminAsync(userId, ct);
 
         var user = await _userRepo.GetByIdAsync(userId, ct);
         if (user == null) return null;
 
         var patient = await _patientRepo.GetByUserIdAsync(userId, ct);
+        if (patient is not null)
+            await _accessLog.ViewedAsync(actor, "Patient profile", patient.PatientId, patient.PatientId, ct);
 
         var dto = new PatientDashboardDto
             {

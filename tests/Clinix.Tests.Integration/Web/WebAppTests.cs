@@ -1,8 +1,11 @@
 using System.Net;
 using System.Text.RegularExpressions;
 using Clinix.Application.Interfaces.UserRepo;
+using Clinix.Application.Security;
+using Clinix.Infrastructure.Persistence;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Clinix.Tests.Integration.Web;
@@ -98,19 +101,55 @@ public partial class WebAppTests
         var patient = await _clinic.PatientAsync();
         var booked = await _clinic.BookAsync(patient, doctor, ClinicBuilder.At(10));
 
+        var other = await _clinic.PatientAsync();
+        var visited = await _clinic.CompletedVisitAsync(other, doctor);
+        var receptionist = await _clinic.StaffAsync(Roles.Receptionist);
+        var chemist = await _clinic.StaffAsync(Roles.Chemist);
+        long visitId;
+        using (var scope = _fixture.CreateScope())
+            visitId = await scope.ServiceProvider.GetRequiredService<ClinixDbContext>()
+                .VisitRecords.Where(v => v.AppointmentId == visited).Select(v => v.Id).SingleAsync();
+
+        await OpensAsync(receptionist.Phone,
+            "/", "/account", "/front-desk", $"/appointments/schedule/{patient.RecordId}",
+            $"/appointments/patient/{patient.RecordId}", $"/appointments/{booked.Id}", "/inventory");
+
+        await OpensAsync(chemist.Phone, "/", "/account", "/pharmacy", $"/pharmacy/{visitId}", "/inventory");
+
+        await OpensAsync(other.Phone, $"/appointments/{visited}/visit");
+
         await OpensAsync(patient.Phone,
             "/", "/account", "/patient/dashboard", "/patient/edit-profile", "/patient/complete-profile",
             "/appointments/patient", "/appointments/schedule", $"/appointments/{booked.Id}");
 
         await OpensAsync(doctor.Phone,
-            "/", "/account", "/appointments/provider", "/provider/settings", $"/appointments/{booked.Id}");
+            "/", "/account", "/appointments/provider", "/provider/settings", $"/appointments/{booked.Id}",
+            $"/appointments/{booked.Id}/visit", $"/appointments/{visited}/visit");
 
         await OpensAsync(ClinixDatabaseFixture.AdminPhone,
             "/", "/account", "/user-management", $"/user-details/{doctor.UserId}", $"/user-details/{patient.UserId}",
             $"/edit-user/{patient.UserId}", "/create-staff", "/admin/master-schedule", "/admin/symptom-mapping",
             $"/admin/doctor-schedule/{doctor.RecordId}", $"/appointments/provider/{doctor.RecordId}",
             $"/provider/settings/{doctor.RecordId}", $"/appointments/patient/{patient.RecordId}",
-            $"/appointments/{booked.Id}", "/inventory", "/inventory/add");
+            $"/appointments/{booked.Id}", "/inventory", "/inventory/add", $"/appointments/{visited}/visit",
+            "/front-desk", "/pharmacy", $"/pharmacy/{visitId}", "/admin/audit-log",
+            $"/admin/audit-log?patient={other.RecordId}");
+        }
+
+    [SkippableTheory]
+    [InlineData(Roles.Receptionist, "/front-desk")]
+    [InlineData(Roles.Chemist, "/pharmacy")]
+    public async Task Staff_start_where_they_work_and_cannot_open_each_others_pages(string position, string start)
+        {
+        _fixture.SkipUnlessAvailable();
+        var person = await _clinic.StaffAsync(position);
+        using var client = Client();
+
+        var signedIn = await SignInAsync(client, person.Phone, ClinixDatabaseFixture.Password);
+        signedIn.Headers.Location!.ToString().Should().Be(start);
+
+        foreach (var path in new[] { "/front-desk", "/pharmacy", "/admin/audit-log", "/appointments/1/visit" }.Where(p => p != start))
+            (await client.GetAsync(path)).Headers.Location!.ToString().Should().Contain("/access-denied", path);
         }
 
     private async Task OpensAsync(string phone, params string[] paths)

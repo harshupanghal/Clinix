@@ -338,6 +338,9 @@ namespace Clinix.Infrastructure.Persistence.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
+                    b.Property<DateTimeOffset?>("CheckedInAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -379,6 +382,180 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProviderId", "Status");
 
                     b.ToTable("Appointments", (string)null);
+                });
+
+            modelBuilder.Entity("Clinix.Domain.Entities.AuditEntry", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("ActorName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("ActorRole")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long?>("ActorUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("AtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<long?>("PatientId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long>("SubjectId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AtUtc");
+
+                    b.HasIndex("ActorUserId", "AtUtc");
+
+                    b.HasIndex("PatientId", "AtUtc");
+
+                    b.ToTable("AuditEntries", null, t =>
+                        {
+                            t.HasTrigger("TR_AuditEntries_AppendOnly");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("Clinix.Domain.Entities.Clinical.PrescriptionItem", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int?>("Days")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DispensedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("DispensedQuantity")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Dosage")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Instructions")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<bool>("IsClosed")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("LastDispensedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Medicine")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<long>("VisitRecordId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("VisitRecordId");
+
+                    b.ToTable("PrescriptionItems", (string)null);
+                });
+
+            modelBuilder.Entity("Clinix.Domain.Entities.Clinical.VisitRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Addenda")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Advice")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<long>("AppointmentId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Complaint")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Diagnosis")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<long>("PatientId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("ProviderId")
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AppointmentId")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("PatientId");
+
+                    b.ToTable("VisitRecords", (string)null);
                 });
 
             modelBuilder.Entity("Clinix.Domain.Entities.FollowUp", b =>
@@ -623,6 +800,34 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     b.ToTable("Providers", (string)null);
                 });
 
+            modelBuilder.Entity("Clinix.Domain.Entities.ProviderTimeOff", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateOnly>("From")
+                        .HasColumnType("date");
+
+                    b.Property<long>("ProviderId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateOnly>("To")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProviderId", "To");
+
+                    b.ToTable("ProviderTimeOff", (string)null);
+                });
+
             modelBuilder.Entity("Clinix.Domain.Entities.SymptomKeyword", b =>
                 {
                     b.Property<long>("Id")
@@ -820,6 +1025,66 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Clinix.Domain.Entities.Clinical.PrescriptionItem", b =>
+                {
+                    b.HasOne("Clinix.Domain.Entities.Clinical.VisitRecord", "VisitRecord")
+                        .WithMany("Medicines")
+                        .HasForeignKey("VisitRecordId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("VisitRecord");
+                });
+
+            modelBuilder.Entity("Clinix.Domain.Entities.Clinical.VisitRecord", b =>
+                {
+                    b.HasOne("Clinix.Domain.Entities.Appointment", "Appointment")
+                        .WithOne()
+                        .HasForeignKey("Clinix.Domain.Entities.Clinical.VisitRecord", "AppointmentId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.OwnsOne("Clinix.Domain.Entities.Clinical.VitalSigns", "Vitals", b1 =>
+                        {
+                            b1.Property<long>("VisitRecordId")
+                                .HasColumnType("bigint");
+
+                            b1.Property<int?>("Diastolic")
+                                .HasColumnType("int")
+                                .HasColumnName("Diastolic");
+
+                            b1.Property<int?>("Pulse")
+                                .HasColumnType("int")
+                                .HasColumnName("Pulse");
+
+                            b1.Property<int?>("Systolic")
+                                .HasColumnType("int")
+                                .HasColumnName("Systolic");
+
+                            b1.Property<decimal?>("TemperatureC")
+                                .HasPrecision(4, 1)
+                                .HasColumnType("decimal(4,1)")
+                                .HasColumnName("TemperatureC");
+
+                            b1.Property<decimal?>("WeightKg")
+                                .HasPrecision(5, 1)
+                                .HasColumnType("decimal(5,1)")
+                                .HasColumnName("WeightKg");
+
+                            b1.HasKey("VisitRecordId");
+
+                            b1.ToTable("VisitRecords");
+
+                            b1.WithOwner()
+                                .HasForeignKey("VisitRecordId");
+                        });
+
+                    b.Navigation("Appointment");
+
+                    b.Navigation("Vitals")
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Clinix.Domain.Entities.FollowUp", b =>
                 {
                     b.HasOne("Clinix.Domain.Entities.Appointment", null)
@@ -840,6 +1105,15 @@ namespace Clinix.Infrastructure.Persistence.Migrations
                     b.Navigation("InventoryItem");
                 });
 
+            modelBuilder.Entity("Clinix.Domain.Entities.ProviderTimeOff", b =>
+                {
+                    b.HasOne("Clinix.Domain.Entities.Provider", null)
+                        .WithMany()
+                        .HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Clinix.Domain.Entities.ApplicationUsers.Doctor", b =>
                 {
                     b.Navigation("Appointments");
@@ -855,6 +1129,11 @@ namespace Clinix.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Clinix.Domain.Entities.Appointment", b =>
                 {
                     b.Navigation("FollowUps");
+                });
+
+            modelBuilder.Entity("Clinix.Domain.Entities.Clinical.VisitRecord", b =>
+                {
+                    b.Navigation("Medicines");
                 });
 
             modelBuilder.Entity("Clinix.Domain.Entities.Inventory.InventoryItem", b =>

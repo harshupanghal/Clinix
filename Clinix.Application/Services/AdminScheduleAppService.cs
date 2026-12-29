@@ -92,7 +92,7 @@ public sealed class AdminScheduleAppService : IAdminScheduleAppService
             }
 
         return new AdminScheduleStatsDto(
-            all.Count,
+            all.Count(HoldsTime),
             all.Count(a => a.Status is AppointmentStatus.Pending or AppointmentStatus.Scheduled),
             totalSlots - bookedSlots,
             Percent(bookedSlots, totalSlots),
@@ -151,7 +151,7 @@ public sealed class AdminScheduleAppService : IAdminScheduleAppService
 
         // Cancelled, rejected and no-show appointments do not use up the doctor's time.
         var held = appointments
-            .Where(a => a.Status.BlocksSlot() || a.Status == AppointmentStatus.Completed)
+            .Where(HoldsTime)
             .ToList();
 
         for (var start = window.Value.Start; start < window.Value.End; start += ProviderAvailability.SlotLength)
@@ -170,6 +170,9 @@ public sealed class AdminScheduleAppService : IAdminScheduleAppService
 
         return slots;
         }
+
+    private static bool HoldsTime(Appointment a)
+        => a.Status.BlocksSlot() || a.Status == AppointmentStatus.Completed;
 
     private static decimal Percent(int part, int whole)
         => whole > 0 ? Math.Round((decimal)part / whole * 100, 1) : 0;

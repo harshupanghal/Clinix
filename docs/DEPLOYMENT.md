@@ -34,7 +34,7 @@ Open `https://<your domain>` and sign in with `ADMIN_PHONE` and `ADMIN_PASSWORD`
 
 `DEMO_DATA=true` fills an empty database with sample doctors, patients and about a month of appointments. Everyone in it shares `DEMO_USER_PASSWORD`, so use it only for a showcase. Sample data cannot be removed again; start a real clinic with an empty database.
 
-Before putting real patient records in, read the known limitations in the [README](../README.md#known-limitations-and-what-is-next). In particular there is no audit trail, which health-data rules usually require.
+Before putting real patient records in, read the known limitations in the [README](../README.md#known-limitations-and-what-is-next). In particular, check the limits of the audit log and how long your health-data rules require you to keep it.
 
 ## Email and text messages
 

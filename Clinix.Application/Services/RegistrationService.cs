@@ -60,6 +60,37 @@ public class RegistrationService : IRegistrationService
             (user, token) => _patientRepo.AddAsync(PatientMappers.CreateFrom(user, request), token),
             "Registration successful. Please login to continue.", ct);
 
+    public async Task<Result<long>> RegisterWalkInAsync(WalkInPatientRequest request, CancellationToken ct = default)
+        {
+        var actor = await _guard.RequireFrontDeskAsync(ct);
+
+        if (request.DateOfBirth > DateTime.Today) return Result<long>.Failure("Date of birth cannot be in the future.");
+        if (request.DateOfBirth < DateTime.Today.AddYears(-130)) return Result<long>.Failure("Check the date of birth.");
+        if (request.Gender is not (null or "" or "Male" or "Female" or "Other"))
+            return Result<long>.Failure("Gender must be Male, Female or Other.");
+
+        var email = request.Email?.Trim() ?? string.Empty;
+        if (email.Length > 0 && !System.Net.Mail.MailAddress.TryCreate(email, out _))
+            return Result<long>.Failure("Enter a valid email address, or leave it empty.");
+
+        // Random and thrown away: the account exists, but no one knows its password.
+        var unknowable = $"{Guid.NewGuid():N}{Guid.NewGuid():N}aA1!";
+
+        Patient? patient = null;
+        var result = await CreateAccountAsync(
+            request.FullName, email, request.Phone, unknowable, Roles.Patient, actor.Name,
+            (user, token) =>
+            {
+                patient = PatientMappers.CreateFrom(user, new RegisterPatientRequest());
+                patient.DateOfBirth = request.DateOfBirth;
+                patient.Gender = string.IsNullOrEmpty(request.Gender) ? null : request.Gender;
+                return _patientRepo.AddAsync(patient, token);
+            },
+            "Patient registered.", ct);
+
+        return result.IsSuccess ? Result<long>.Success(patient!.PatientId) : Result<long>.Failure(result.Error!);
+        }
+
     public async Task<Result> CreateStaffAsync(CreateStaffRequest request, CancellationToken ct = default)
         {
         var admin = await _guard.RequireAdminAsync(ct);

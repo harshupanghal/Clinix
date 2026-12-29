@@ -17,6 +17,11 @@
             return;
         }
 
+        if (event.target.closest('[data-print]')) {
+            window.print();
+            return;
+        }
+
         if (event.target.closest('[data-dismiss-error]')) {
             document.getElementById('blazor-error-ui').style.display = 'none';
         }

@@ -39,6 +39,10 @@
             </button>
         }
 
+        @if (_userInfo.IsFrontDesk)
+        {
+            <a class="btn btn-secondary" href="/front-desk">Front Desk</a>
+        }
         @if (_userInfo.Role == "Doctor")
         {
             <button class="btn btn-secondary" @onclick="@(() => Navigation.NavigateTo("/appointments/provider"))">
@@ -136,6 +140,13 @@
                         </span>
                         <span class="info-value">@Item.End.LocalDateTime.ToString("MMM dd, yyyy hh:mm tt")</span>
                     </div>
+                    @if (Item.CheckedInAt is { } arrived)
+                    {
+                        <div class="info-item">
+                            <span class="info-label">Arrived</span>
+                            <span class="info-value">@arrived.LocalDateTime.ToString("hh:mm tt")</span>
+                        </div>
+                    }
 
                     <div class="info-item">
                         <span class="info-label">
@@ -177,7 +188,11 @@
             {
                 <div class="card-footer">
                     <div class="action-buttons">
-                        @if (_userInfo.Role == "Patient" && Item.Status.BlocksSlot() && Item.Start > DateTimeOffset.Now)
+                        @if (HasVisitRecord)
+                        {
+                            <a class="btn btn-primary" href="/appointments/@Item.Id/visit"><i class="bi bi-clipboard2-pulse me-2"></i>Visit record</a>
+                        }
+                        @if ((_userInfo.Role == "Patient" || _userInfo.IsFrontDesk) && Item.Status.BlocksSlot() && Item.Start > DateTimeOffset.Now)
                         {
                             <button class="btn btn-primary" @onclick="ToggleReschedule">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
@@ -512,10 +527,10 @@
             _authorized = Item.ProviderId == providerId;
             _canModify = _authorized;
         }
-        else if (_userInfo.Role == "Admin")
+        else if (_userInfo.IsFrontDesk)
         {
             _authorized = true;
-            _canModify = false;
+            _canModify = true;
         }
         else
         {
@@ -534,6 +549,11 @@
             }
         }
     }
+
+    // The front desk arranges visits but does not read medical records.
+    private bool HasVisitRecord => Item!.Status == AppointmentStatus.Completed
+        ? _userInfo.Role is Roles.Patient or Roles.Doctor or Roles.Admin
+        : _userInfo.Role == Roles.Doctor && Item.Status.BlocksSlot();
 
     private void ToggleReschedule() => showReschedule = !showReschedule;
     private void ToggleCancel() => showCancel = !showCancel;

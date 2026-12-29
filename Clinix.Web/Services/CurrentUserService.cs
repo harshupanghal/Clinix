@@ -12,6 +12,6 @@ public class CurrentUserService : ICurrentUserService
         => await _actors.GetAsync() is { } actor
             ? new CurrentUserInfo(
                 true, actor.UserId, actor.Name, actor.Roles.FirstOrDefault() ?? "",
-                actor.ProviderId, actor.PatientId)
+                actor.ProviderId, actor.PatientId, actor.Roles.LastOrDefault())
             : CurrentUserInfo.Anonymous;
     }

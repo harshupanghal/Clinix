@@ -73,16 +73,7 @@ public class InventoryService : IInventoryService
     public Task<InventoryTransaction> StockOutAsync(int itemId, int quantity, string? description = null)
         => MoveStockAsync(itemId, quantity, isInbound: false, description);
 
-    /// <summary>
-    /// Applies a stock movement and records the ledger entry atomically.
-    ///
-    /// The balance is changed with a single conditional UPDATE rather than
-    /// read-modify-write, so two concurrent dispensers cannot both observe
-    /// enough stock and both decrement it. The "stock >= @qty" guard lives in
-    /// the WHERE clause, and a zero row count means another transaction won
-    /// the race - which surfaces as InsufficientStockException, not a silent
-    /// negative balance.
-    /// </summary>
+    /// <summary>Applies a stock movement and records the ledger entry atomically.</summary>
     private async Task<InventoryTransaction> MoveStockAsync(
         int itemId, int quantity, bool isInbound, string? description)
         {
@@ -92,7 +83,6 @@ public class InventoryService : IInventoryService
             throw new BusinessRuleException("Quantity must be at least 1.");
 
         var actor = await RequirePharmacyAsync();
-        var delta = isInbound ? quantity : -quantity;
 
         var strategy = _db.Database.CreateExecutionStrategy();
 
@@ -101,40 +91,8 @@ public class InventoryService : IInventoryService
             _db.ChangeTracker.Clear();
 
             await using var tx = await _db.Database.BeginTransactionAsync();
-
-            // Guard only applies to outbound movement; inbound can always proceed.
-            var rowsAffected = delta < 0
-                ? await _db.Database.ExecuteSqlInterpolatedAsync($@"
-                    UPDATE [InventoryItems]
-                    SET [CurrentStock] = [CurrentStock] + {delta},
-                        [UpdatedAt]    = {DateTime.UtcNow}
-                    WHERE [Id] = {itemId} AND [CurrentStock] >= {-delta}")
-                : await _db.Database.ExecuteSqlInterpolatedAsync($@"
-                    UPDATE [InventoryItems]
-                    SET [CurrentStock] = [CurrentStock] + {delta},
-                        [UpdatedAt]    = {DateTime.UtcNow}
-                    WHERE [Id] = {itemId}");
-
-            if (rowsAffected == 0)
-                {
-                var exists = await _db.InventoryItems.AnyAsync(i => i.Id == itemId);
-
-                throw exists
-                    ? new InsufficientStockException(
-                        "There is not enough stock for that quantity.")
-                    : new KeyNotFoundException($"Inventory item {itemId} not found.");
-                }
-
-            var transaction = new InventoryTransaction
-                {
-                InventoryItemId = itemId,
-                TransactionType = isInbound ? "IN" : "OUT",
-                Quantity = quantity,
-                Description = description,
-                CreatedBy = actor.Name
-                };
-
-            _db.InventoryTransactions.Add(transaction);
+            var transaction = await StockLedger.MoveAsync(
+                _db, itemId, quantity, isInbound, description, actor.Name, default);
             await _db.SaveChangesAsync();
             await tx.CommitAsync();
 
@@ -158,7 +116,7 @@ public class InventoryService : IInventoryService
         }
 
     private Task<Actor> RequirePharmacyAsync()
-        => _guard.RequireAnyRoleAsync(default, Roles.Admin, Roles.Chemist);
+        => _guard.RequirePharmacyAsync();
 
     private static void Validate(InventoryItem item)
         {

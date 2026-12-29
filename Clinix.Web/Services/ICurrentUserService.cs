@@ -12,7 +12,11 @@ public record CurrentUserInfo(
     string UserName,
     string Role,
     long? ProviderId = null,
-    long? PatientId = null)
+    long? PatientId = null,
+    string? Position = null)
     {
+    /// <summary>May arrange appointments on behalf of patients.</summary>
+    public bool IsFrontDesk => Position is Application.Security.Roles.Receptionist or Application.Security.Roles.Admin;
+
     public static readonly CurrentUserInfo Anonymous = new(false, 0, "", "");
     }

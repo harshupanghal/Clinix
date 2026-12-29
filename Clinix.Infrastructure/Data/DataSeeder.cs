@@ -5,6 +5,7 @@ using Clinix.Application.Security;
 using Clinix.Application.Services;
 using Clinix.Domain.Entities;
 using Clinix.Domain.Entities.ApplicationUsers;
+using Clinix.Domain.Entities.Clinical;
 using Clinix.Domain.Entities.Inventory;
 using Clinix.Domain.Entities.System;
 using Clinix.Domain.Enums;
@@ -122,7 +123,9 @@ public static class DataSeeder
                 var patients = await AddPatientsAsync(db, uow, password, token);
                 AddStaff(db, password);
                 AddInventory(db);
-                AddAppointments(db, calendars, patients);
+                var completed = AddAppointments(db, calendars, patients);
+                await uow.SaveChangesAsync(token); // the records need the appointments' ids
+                AddVisitRecords(db, calendars, completed);
 
                 var status = await db.SeedStatuses
                     .FirstOrDefaultAsync(s => s.SeedName == SeedName && s.Version == SeedVersion, token);
@@ -213,7 +216,8 @@ public static class DataSeeder
                 BloodGroup = profile.BloodGroup,
                 EmergencyContactName = profile.EmergencyName,
                 EmergencyContactNumber = profile.EmergencyPhone,
-                MedicalRecordNumber = profile.MRN
+                MedicalRecordNumber = profile.MRN,
+                KnownAllergies = profile.Allergies
                 };
             }).ToList();
 
@@ -246,7 +250,7 @@ public static class DataSeeder
     /// A month of history and a month ahead for every doctor, always inside
     /// their working hours so the demo calendar looks like a real one.
     /// </summary>
-    private static void AddAppointments(ClinixDbContext db, List<Calendar> calendars, List<Patient> patients)
+    private static List<Appointment> AddAppointments(ClinixDbContext db, List<Calendar> calendars, List<Patient> patients)
         {
         AppointmentType[] types =
             [AppointmentType.Consultation, AppointmentType.Consultation, AppointmentType.FollowUp,
@@ -255,6 +259,7 @@ public static class DataSeeder
         var now = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(DateTime.Today);
         var takenByPatient = new HashSet<(long PatientId, DateTimeOffset Start)>();
+        var completed = new List<Appointment>();
         var n = 0;
 
         for (var doctor = 0; doctor < calendars.Count; doctor++)
@@ -286,7 +291,11 @@ public static class DataSeeder
                         {
                         if (n % 9 == 0) appointment.MarkNoShow(now);
                         else if (n % 7 == 0) appointment.Cancel("Patient asked to cancel");
-                        else appointment.Complete();
+                        else
+                            {
+                            appointment.Complete();
+                            completed.Add(appointment);
+                            }
                         }
                     else if (n % 3 != 0)
                         {
@@ -296,6 +305,35 @@ public static class DataSeeder
                     db.Appointments.Add(appointment);
                     }
                 }
+            }
+
+        return completed;
+        }
+
+    /// <summary>
+    /// A record and a prescription for every past visit. The latest ones still
+    /// wait at the pharmacy, so its queue is not empty.
+    /// </summary>
+    private static void AddVisitRecords(ClinixDbContext db, List<Calendar> calendars, List<Appointment> completed)
+        {
+        var specialtyOf = calendars.ToDictionary(c => c.Provider.Id, c => c.Provider.Specialty);
+        var chemist = SeedData.Staff.First(s => s.Position == Roles.Chemist).FullName;
+        var waitingSince = DateTimeOffset.UtcNow.AddDays(-2);
+
+        foreach (var appointment in completed)
+            {
+            var (diagnosis, medicine, dosage, quantity, days) = SeedData.Visits[specialtyOf[appointment.ProviderId]];
+            var written = appointment.When.End;
+
+            var record = VisitRecord.For(appointment, written);
+            record.Write(diagnosis, null, "Come back if it does not improve.",
+                VitalSigns.Create(36.8m, 122, 79, 74, null), written, isDraft: false);
+
+            var item = PrescriptionItem.Create(medicine, dosage, quantity, days, "After food");
+            if (written < waitingSince) item.Dispense(quantity, chemist, written);
+            record.Prescribe([item]);
+
+            db.VisitRecords.Add(record);
             }
         }
 
@@ -438,9 +476,9 @@ public static class DataSeeder
         public static readonly List<PatientProfileData> PatientProfiles = new()
         {
             new("Male", new DateTime(1985, 5, 15), "B+", "Sunita Mehta", "9400000001", "MRN1000"),
-            new("Female", new DateTime(1992, 8, 22), "O+", "Raj Sharma", "9400000002", "MRN1001"),
+            new("Female", new DateTime(1992, 8, 22), "O+", "Raj Sharma", "9400000002", "MRN1001", "Penicillin"),
             new("Male", new DateTime(1978, 3, 10), "A-", "Manish Kumar", "9400000003", "MRN1002"),
-            new("Female", new DateTime(1995, 11, 5), "AB+", "Vikram Desai", "9400000004", "MRN1003"),
+            new("Female", new DateTime(1995, 11, 5), "AB+", "Vikram Desai", "9400000004", "MRN1003", "Sulfa drugs"),
             new("Male", new DateTime(1988, 7, 30), "O-", "Priya Singh", "9400000005", "MRN1004"),
             new("Male", new DateTime(2001, 1, 19), "A+", "Arun Rao", "9400000006", "MRN1005")
         };
@@ -467,13 +505,41 @@ public static class DataSeeder
             new("MBBS, MD (Rheumatology)", 10, "E103", 750m, "LIC100015")
         };
 
+        /// <summary>One plausible visit per specialty. Invented, and not medical advice.</summary>
+        public static readonly Dictionary<string, (string Diagnosis, string Medicine, string Dosage, int Quantity, int Days)> Visits = new()
+        {
+            ["Cardiology"] = ("Hypertension, stage 1", "Amlodipine", "1 tablet in the morning", 30, 30),
+            ["Orthopedics"] = ("Knee strain", "Ibuprofen", "1 tablet twice a day", 10, 5),
+            ["Gynecology"] = ("Menstrual cramps", "Paracetamol", "1 tablet up to three times a day", 9, 3),
+            ["Dermatology"] = ("Contact dermatitis", "Cetirizine", "1 tablet at night", 10, 10),
+            ["Neurology"] = ("Tension headache", "Paracetamol", "1 tablet up to three times a day", 12, 4),
+            ["Gastroenterology"] = ("Gastritis", "Omeprazole", "1 capsule before breakfast", 14, 14),
+            ["Pediatrics"] = ("Viral fever", "Paracetamol", "Half a tablet up to three times a day", 5, 3),
+            ["ENT"] = ("Allergic rhinitis", "Cetirizine", "1 tablet at night", 14, 14),
+            ["Ophthalmology"] = ("Dry eyes", "Artificial Tears", "1 drop in each eye, four times a day", 1, 14),
+            ["Pulmonology"] = ("Mild asthma", "Salbutamol Inhaler", "2 puffs when needed", 1, 30),
+            ["Endocrinology"] = ("Type 2 diabetes", "Metformin", "1 tablet with dinner", 30, 30),
+            ["Urology"] = ("Kidney stone, small", "Ibuprofen", "1 tablet twice a day", 10, 5),
+            ["Psychiatry"] = ("Stress and poor sleep", "Vitamin B Complex", "1 tablet with breakfast", 30, 30),
+            ["General Medicine"] = ("Common cold", "Paracetamol", "1 tablet up to three times a day", 9, 3),
+            ["Rheumatology"] = ("Joint inflammation", "Ibuprofen", "1 tablet twice a day", 14, 7)
+        };
+
         /// <summary>
-        /// 8 Inventory items
+        /// Inventory, including every medicine the demo visits prescribe
         /// </summary>
         public static readonly List<InventorySeedData> Inventory = new()
         {
             new("Paracetamol", "Medicine", "Analgesic", "Tablets", 50, 200),
             new("Amoxicillin", "Medicine", "Antibiotic", "Capsules", 40, 120),
+            new("Ibuprofen", "Medicine", "Analgesic", "Tablets", 50, 300),
+            new("Cetirizine", "Medicine", "Antihistamine", "Tablets", 30, 150),
+            new("Omeprazole", "Medicine", "Antacid", "Capsules", 40, 160),
+            new("Amlodipine", "Medicine", "Antihypertensive", "Tablets", 40, 180),
+            new("Metformin", "Medicine", "Antidiabetic", "Tablets", 60, 240),
+            new("Salbutamol Inhaler", "Medicine", "Bronchodilator", "Pieces", 10, 12),
+            new("Artificial Tears", "Medicine", "Eye Drops", "Bottles", 10, 25),
+            new("Vitamin B Complex", "Medicine", "Supplement", "Tablets", 30, 200),
             new("Syringe 5ml", "Consumable", "Injection", "Pieces", 100, 500),
             new("Glucose Bottle", "Consumable", "IV Fluid", "Bottles", 30, 80),
             new("Stethoscope", "Equipment", "Diagnostic", "Pieces", 5, 15),
@@ -486,7 +552,7 @@ public static class DataSeeder
     private record UserSeedData(string FullName, string Email, string Phone);
     private record StaffSeedData(string FullName, string Email, string Phone, string Position, string Department);
     private record ProviderSeedData(string Specialty, string Keywords);
-    private record PatientProfileData(string Gender, DateTime DateOfBirth, string BloodGroup, string EmergencyName, string EmergencyPhone, string MRN);
+    private record PatientProfileData(string Gender, DateTime DateOfBirth, string BloodGroup, string EmergencyName, string EmergencyPhone, string MRN, string? Allergies = null);
     private record DoctorProfileData(string Degree, int ExperienceYears, string RoomNumber, decimal ConsultationFee, string LicenseNumber);
     private record InventorySeedData(string Name, string Type, string Category, string Unit, int MinStock, int CurrentStock);
 

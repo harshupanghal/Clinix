@@ -1,4 +1,4 @@
-﻿namespace Clinix.Application.Mappers;
+namespace Clinix.Application.Mappers;
 using Clinix.Application.DTOs;
 using Clinix.Domain.Entities;
 
@@ -28,7 +28,8 @@ public static class AppointmentMappings
             e.When.End,
             e.Notes,
             e.CreatedAt,
-            e.UpdatedAt
+            e.UpdatedAt,
+            e.CheckedInAt
         );
         }
 
@@ -49,7 +50,8 @@ public static class AppointmentMappings
             e.Type,
             e.Status,
             e.When.Start,
-            e.When.End
+            e.When.End,
+            e.CheckedInAt
         );
         }
     }

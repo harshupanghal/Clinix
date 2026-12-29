@@ -131,7 +131,27 @@
                         </li>
                     }
 
-                       @if (_isAuthenticated && _userRole == "Staff")
+                    @if (_isAuthenticated && _roleLabel is "Receptionist" or "Admin")
+                    {
+                        <li class="nav-item">
+                            <NavLink class="nav-link" href="/front-desk" @onclick="CloseMobileSidebar">
+                                <i class="bi bi-person-check"></i>
+                                <span class="link-text">Front Desk</span>
+                            </NavLink>
+                        </li>
+                    }
+
+                    @if (_isAuthenticated && _roleLabel is "Chemist" or "Admin")
+                    {
+                        <li class="nav-item">
+                            <NavLink class="nav-link" href="/pharmacy" @onclick="CloseMobileSidebar">
+                                <i class="bi bi-capsule"></i>
+                                <span class="link-text">Pharmacy</span>
+                            </NavLink>
+                        </li>
+                    }
+
+                    @if (_isAuthenticated && _userRole == "Staff")
                     {
                        
                         <li class="nav-item">
@@ -190,6 +210,12 @@
                                     <line x1="15" y1="4" x2="15" y2="9"></line>
                                 </svg>
                                 <span class="link-text">Master Schedule</span>
+                            </NavLink>
+                        </li>
+                        <li class="nav-item">
+                            <NavLink class="nav-link" href="/admin/audit-log" @onclick="CloseMobileSidebar">
+                                <i class="bi bi-journal-text"></i>
+                                <span class="link-text">Audit Log</span>
                             </NavLink>
                         </li>
                     }
@@ -537,6 +563,13 @@
         transition: all var(--transition-fast);
         white-space: nowrap;
         position: relative;
+    }
+
+    .nav-link > .bi {
+        width: 18px;
+        font-size: 18px;
+        line-height: 1;
+        flex-shrink: 0;
     }
 
     .nav-link::before {

@@ -374,7 +374,7 @@
                 ExpiresUtc = DateTimeOffset.UtcNow.AddHours(Input.RememberMe ? 72 : 8)
             });
 
-        HttpContext.Response.Redirect(IsLocal(ReturnUrl) ? ReturnUrl! : LandingPageFor(result.Role));
+        HttpContext.Response.Redirect(IsLocal(ReturnUrl) ? ReturnUrl! : LandingPageFor(result.Position ?? result.Role));
     }
 
     /// <summary>Only paths on this site. Anything else would make the sign-in page an open redirect.</summary>
@@ -388,6 +388,8 @@
     {
         Roles.Patient => "/patient/dashboard",
         Roles.Doctor => "/appointments/provider",
+        Roles.Receptionist => "/front-desk",
+        Roles.Chemist => "/pharmacy",
         Roles.Staff => "/inventory",
         Roles.Admin => "/admin/master-schedule",
         _ => "/"

@@ -9,6 +9,7 @@ using Clinix.Web.Components.Pages.Admin;
 using Clinix.Web.Components.Pages.Admin.Inventory;
 using Clinix.Web.Components.Pages.Appointments;
 using Clinix.Web.Components.Pages.Auth;
+using Clinix.Web.Components.Pages.Clinic;
 using Clinix.Web.Components.Pages.Patient;
 using FluentAssertions;
 using Microsoft.AspNetCore.Components;
@@ -220,6 +221,92 @@ public sealed class PageFlowTests : IDisposable
         }, TimeSpan.FromSeconds(10));
         }
 
+    [SkippableFact]
+    public async Task A_doctor_writes_a_visit_and_the_chemist_hands_out_the_medicine()
+        {
+        _fixture.SkipUnlessAvailable();
+        var doctor = await _clinic.DoctorAsync();
+        var patient = await _clinic.PatientAsync();
+        var chemist = await _clinic.StaffAsync("Chemist");
+        var medicine = $"Medicine {ClinicBuilder.NextPhone()}";
+        var stockId = await _clinic.StockAsync(medicine, 20);
+        var booked = await _clinic.BookAsync(patient, doctor, ClinicBuilder.At(10));
+
+        var visit = SignedIn(doctor.UserId, "Doctor").Render<Visit>(p => p.Add(v => v.Id, booked.Id));
+        await ChangeAsync(visit, "#diagnosis", "Migraine");
+        await ClickButtonAsync(visit, "Add medicine");
+        await ChangeAsync(visit, ".medicine-line input", medicine, index: 0);
+        await ChangeAsync(visit, ".medicine-line input", "1 a day", index: 1);
+        await ChangeAsync(visit, ".medicine-line input", "6", index: 3);
+        await ClickButtonAsync(visit, "Save and complete visit");
+        visit.WaitForAssertion(() => visit.Markup.Should().Contain("Visit completed."), TimeSpan.FromSeconds(10));
+
+        var queue = SignedIn(chemist.UserId, "Staff", "Chemist").Render<Pharmacy>();
+        await ChangeAsync(queue, "#search", patient.Phone);
+        await SubmitAsync(queue);
+        queue.WaitForAssertion(() => queue.FindAll("tbody tr").Should().ContainSingle(), TimeSpan.FromSeconds(10));
+        var visitId = long.Parse(queue.Find("tbody a").GetAttribute("href")!.Split('/')[^1]);
+
+        var counter = SignedIn(chemist.UserId, "Staff", "Chemist").Render<Dispense>(p => p.Add(d => d.VisitId, visitId));
+        await ClickButtonAsync(counter, "Hand out");
+        counter.WaitForAssertion(() => counter.Markup.Should().Contain("6 of 6 handed out"), TimeSpan.FromSeconds(10));
+
+        using var check = _fixture.CreateScope();
+        (await check.ServiceProvider.GetRequiredService<ClinixDbContext>().InventoryItems.SingleAsync(i => i.Id == stockId))
+            .CurrentStock.Should().Be(14);
+        }
+
+    [SkippableFact]
+    public async Task Reception_registers_a_walk_in_and_books_for_them()
+        {
+        _fixture.SkipUnlessAvailable();
+        var doctor = await _clinic.DoctorAsync();
+        var receptionist = await _clinic.StaffAsync("Receptionist");
+        var phone = ClinicBuilder.NextPhone();
+
+        var browser = SignedIn(receptionist.UserId, "Staff", "Receptionist");
+        var desk = browser.Render<FrontDesk>();
+        await ClickButtonAsync(desk, "New patient");
+        await ChangeAsync(desk, "#new-name", "Walk In");
+        await ChangeAsync(desk, "#new-phone", phone);
+        await SubmitAsync(desk, "form:has(#new-name)");
+        desk.WaitForAssertion(() => Address(browser).Should().MatchRegex(@"/appointments/schedule/\d+$"), TimeSpan.FromSeconds(10));
+        var patientId = long.Parse(Address(browser).Split('/')[^1]);
+
+        browser = SignedIn(receptionist.UserId, "Staff", "Receptionist");
+        var page = browser.Render<Schedule>(p => p.Add(s => s.PatientId, patientId));
+        page.WaitForAssertion(() => page.Markup.Should().Contain("Booking for Walk In"), TimeSpan.FromSeconds(10));
+        await TypeAsync(page, "input.search-input", doctor.Phone);
+        await ClickAsync(page, ".suggestion-item");
+        await ChangeAsync(page, "input[type=date]", ClinicBuilder.At(0).ToString("yyyy-MM-dd"));
+        await ClickAsync(page, ".load-slots-container button");
+        await ClickAsync(page, ".slot-button");
+        await SubmitAsync(page);
+        page.WaitForAssertion(() => Address(browser).Should().MatchRegex(@"/appointments/\d+$"), TimeSpan.FromSeconds(10));
+
+        using var check = _fixture.CreateScope();
+        (await check.ServiceProvider.GetRequiredService<ClinixDbContext>().Appointments.CountAsync(a => a.PatientId == patientId))
+            .Should().Be(1);
+        }
+
+    [SkippableFact]
+    public async Task A_doctor_is_asked_before_time_off_cancels_appointments()
+        {
+        _fixture.SkipUnlessAvailable();
+        var doctor = await _clinic.DoctorAsync();
+        await _clinic.BookAsync(await _clinic.PatientAsync(), doctor, ClinicBuilder.At(10));
+        var day = ClinicBuilder.At(0).ToString("yyyy-MM-dd");
+
+        var page = SignedIn(doctor.UserId, "Doctor").Render<ProviderSettings>();
+        await ChangeAsync(page, "#off-to", day);
+        await ChangeAsync(page, "#off-from", day);
+        await SubmitAsync(page, "#time-off form");
+        page.WaitForAssertion(() => page.Markup.Should().Contain("1 appointment(s) are booked"), TimeSpan.FromSeconds(10));
+        await ClickButtonAsync(page, "Cancel them and add time off");
+
+        page.WaitForAssertion(() => page.Markup.Should().Contain("1 appointment(s) were cancelled"), TimeSpan.FromSeconds(10));
+        }
+
     public void Dispose()
         {
         foreach (var item in _open) item.Dispose();
@@ -254,6 +341,7 @@ public sealed class PageFlowTests : IDisposable
     // A page redraws itself while it loads, and an element found just before a
     // redraw no longer has its event handler. So each step waits for the element,
     // then finds it again and fires the event as one unit on the page's own thread.
+    // As in a browser, a disabled button cannot be pressed and its form not submitted.
 
     private static Task ChangeAsync<T>(IRenderedComponent<T> page, string selector, string value, int index = 0) where T : IComponent
         => FireAsync(page, () => page.FindAll(selector).ElementAtOrDefault(index), e => e.ChangeAsync(new ChangeEventArgs { Value = value }), selector);
@@ -262,13 +350,15 @@ public sealed class PageFlowTests : IDisposable
         => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(), e => e.InputAsync(new ChangeEventArgs { Value = value }), selector);
 
     private static Task ClickAsync<T>(IRenderedComponent<T> page, string selector) where T : IComponent
-        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(), e => e.ClickAsync(new()), selector);
+        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(IsEnabled), e => e.ClickAsync(new()), selector);
 
     private static Task ClickButtonAsync<T>(IRenderedComponent<T> page, string text) where T : IComponent
-        => FireAsync(page, () => page.FindAll("button").FirstOrDefault(b => b.TextContent.Contains(text)), e => e.ClickAsync(new()), $"button '{text}'");
+        => FireAsync(page, () => page.FindAll("button").FirstOrDefault(b => IsEnabled(b) && b.TextContent.Contains(text)), e => e.ClickAsync(new()), $"button '{text}'");
 
     private static Task SubmitAsync<T>(IRenderedComponent<T> page, string selector = "form") where T : IComponent
-        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(), e => e.SubmitAsync(), selector);
+        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(f => f.QuerySelectorAll("[type=submit]").All(IsEnabled)), e => e.SubmitAsync(), selector);
+
+    private static bool IsEnabled(AngleSharp.Dom.IElement element) => !element.HasAttribute("disabled");
 
     private static async Task FireAsync<T>(
         IRenderedComponent<T> page, Func<AngleSharp.Dom.IElement?> find,

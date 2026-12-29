@@ -1,5 +1,6 @@
 using Clinix.Domain.Entities;
 using Clinix.Domain.Entities.ApplicationUsers;
+using Clinix.Domain.Entities.Clinical;
 using Clinix.Domain.Entities.Inventory;
 using Clinix.Domain.Entities.System;
 using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
@@ -33,6 +34,10 @@ public class ClinixDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<SymptomKeyword> SymptomKeywords => Set<SymptomKeyword>();
     public DbSet<FollowUp> FollowUps => Set<FollowUp>();
     public DbSet<Provider> Providers => Set<Provider>();
+    public DbSet<ProviderTimeOff> ProviderTimeOff => Set<ProviderTimeOff>();
+    public DbSet<VisitRecord> VisitRecords => Set<VisitRecord>();
+    public DbSet<PrescriptionItem> PrescriptionItems => Set<PrescriptionItem>();
+    public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
     public DbSet<SeedStatus> SeedStatuses { get; set; }
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
@@ -195,6 +200,64 @@ public class ClinixDbContext : DbContext, IDataProtectionKeyContext
             b.HasIndex(f => f.AppointmentId);
             b.HasIndex(f => new { f.Status, f.DueBy });
             b.Property(f => f.RowVersion).IsRowVersion();
+        });
+
+        modelBuilder.Entity<VisitRecord>(b =>
+        {
+            b.ToTable("VisitRecords");
+            b.HasOne(v => v.Appointment).WithOne().HasForeignKey<VisitRecord>(v => v.AppointmentId)
+                .OnDelete(DeleteBehavior.NoAction);
+            b.HasIndex(v => v.PatientId);
+            b.HasIndex(v => v.CreatedAt);
+            b.Property(v => v.Complaint).HasMaxLength(1000);
+            b.Property(v => v.Diagnosis).IsRequired().HasMaxLength(1000);
+            b.Property(v => v.Advice).HasMaxLength(2000);
+            b.OwnsOne(v => v.Vitals, vitals =>
+            {
+                vitals.Property(x => x.TemperatureC).HasColumnName("TemperatureC").HasPrecision(4, 1);
+                vitals.Property(x => x.Systolic).HasColumnName("Systolic");
+                vitals.Property(x => x.Diastolic).HasColumnName("Diastolic");
+                vitals.Property(x => x.Pulse).HasColumnName("Pulse");
+                vitals.Property(x => x.WeightKg).HasColumnName("WeightKg").HasPrecision(5, 1);
+            });
+            // Required, or a visit without any measurement would load with no object at all.
+            b.Navigation(v => v.Vitals).IsRequired();
+            b.HasMany(v => v.Medicines).WithOne(m => m.VisitRecord).HasForeignKey(m => m.VisitRecordId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(v => v.RowVersion).IsRowVersion();
+        });
+
+        modelBuilder.Entity<PrescriptionItem>(b =>
+        {
+            b.ToTable("PrescriptionItems");
+            b.Property(m => m.Medicine).IsRequired().HasMaxLength(200);
+            b.Property(m => m.Dosage).IsRequired().HasMaxLength(200);
+            b.Property(m => m.Instructions).HasMaxLength(300);
+            b.Property(m => m.DispensedBy).HasMaxLength(100);
+            b.Ignore(m => m.Remaining);
+            b.Property(m => m.RowVersion).IsRowVersion();
+        });
+
+        modelBuilder.Entity<ProviderTimeOff>(b =>
+        {
+            b.ToTable("ProviderTimeOff");
+            b.HasOne<Provider>().WithMany().HasForeignKey(t => t.ProviderId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(t => new { t.ProviderId, t.To });
+            b.Property(t => t.Reason).HasMaxLength(200);
+        });
+
+        modelBuilder.Entity<AuditEntry>(b =>
+        {
+            // The trigger, created in the migration, rejects updates and deletes.
+            b.ToTable("AuditEntries", t => t.HasTrigger("TR_AuditEntries_AppendOnly"));
+            b.Property(e => e.ActorName).HasMaxLength(100);
+            b.Property(e => e.ActorRole).HasMaxLength(50);
+            b.Property(e => e.Action).HasMaxLength(20);
+            b.Property(e => e.Subject).HasMaxLength(50);
+            b.Property(e => e.Details).HasMaxLength(500);
+            b.HasIndex(e => e.AtUtc);
+            b.HasIndex(e => new { e.PatientId, e.AtUtc });
+            b.HasIndex(e => new { e.ActorUserId, e.AtUtc });
         });
 
         // SymptomKeyword

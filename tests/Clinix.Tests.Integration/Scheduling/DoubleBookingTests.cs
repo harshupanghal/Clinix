@@ -1,6 +1,7 @@
 using Clinix.Application.Common;
 using Clinix.Application.DTOs;
 using Clinix.Application.Interfaces;
+using Clinix.Application.Interfaces.Functionalities;
 using Clinix.Application.Services;
 using Clinix.Domain.Entities;
 using Clinix.Domain.Entities.ApplicationUsers;
@@ -285,8 +286,11 @@ public class DoubleBookingTests
             patients.Add(new Patient { User = user, Gender = "Other" });
             }
 
-        db.Patients.AddRange(patients);
-        await db.SaveChangesAsync();
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().ExecuteInTransactionAsync(_ =>
+        {
+            db.Patients.AddRange(patients);
+            return Task.FromResult(true);
+        });
 
         return patients.Select(p => p.PatientId).ToList();
         }

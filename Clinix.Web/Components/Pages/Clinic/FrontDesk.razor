@@ -1,0 +1,217 @@
+@page "/front-desk"
+@attribute [Authorize(Roles = "Admin,Receptionist")]
+@rendermode InteractiveServer
+@using Clinix.Application.DTOs
+@using Clinix.Application.Interfaces
+@using Clinix.Domain.Enums
+@inject IFrontDeskService Desk
+@inject NavigationManager Navigation
+@inject ILogger<FrontDesk> Logger
+
+<PageTitle>Front desk – Clinix</PageTitle>
+
+<div class="clinic-page">
+    <h1 class="h3 mb-4">Front desk</h1>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+
+    <div class="card mb-4">
+        <div class="card-header">Book for a patient</div>
+        <div class="card-body">
+            <form class="d-flex gap-2" @onsubmit="SearchAsync">
+                <input id="patient-search" class="form-control" placeholder="Name or phone, at least 3 characters" aria-label="Find a patient" @bind="_term" />
+                <button type="submit" class="btn btn-primary" disabled="@_busy">Find</button>
+                <button type="button" class="btn btn-secondary text-nowrap" @onclick="() => _registering = !_registering">New patient</button>
+            </form>
+
+            @if (_found is { Count: 0 })
+            {
+                <p class="text-muted mt-3 mb-0">No patient matches. Check the spelling, or register them as a new patient.</p>
+            }
+            else if (_found is not null)
+            {
+                <div class="table-responsive mt-3">
+                    <table class="table mb-0" id="found-patients">
+                        <thead><tr><th>Name</th><th>Phone</th><th>Born</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var patient in _found)
+                            {
+                                <tr>
+                                    <td><strong>@patient.Name</strong></td>
+                                    <td>@patient.Phone</td>
+                                    <td>@(patient.DateOfBirth?.ToString("dd MMM yyyy") ?? "–")</td>
+                                    <td class="text-end text-nowrap">
+                                        <a class="btn btn-sm btn-secondary" href="/appointments/patient/@patient.PatientId">Appointments</a>
+                                        <a class="btn btn-sm btn-primary" href="/appointments/schedule/@patient.PatientId">Book</a>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (_registering)
+            {
+                <EditForm Model="_new" OnValidSubmit="RegisterAsync" class="border-top mt-4 pt-4">
+                    <div class="row g-3">
+                        <div class="col-md-4">
+                            <label class="form-label" for="new-name">Full name <span class="text-danger">*</span></label>
+                            <InputText id="new-name" class="form-control" maxlength="100" @bind-Value="_new.Name" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="new-phone">Phone <span class="text-danger">*</span></label>
+                            <InputText id="new-phone" type="tel" class="form-control" @bind-Value="_new.Phone" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="new-email">Email</label>
+                            <InputText id="new-email" type="email" class="form-control" @bind-Value="_new.Email" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="new-born">Date of birth</label>
+                            <InputDate id="new-born" class="form-control" @bind-Value="_new.DateOfBirth" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="new-gender">Gender</label>
+                            <InputSelect id="new-gender" class="form-select" @bind-Value="_new.Gender">
+                                <option value="">Not given</option>
+                                <option value="Female">Female</option>
+                                <option value="Male">Male</option>
+                                <option value="Other">Other</option>
+                            </InputSelect>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-success mt-3" disabled="@_busy">Register and book</button>
+                    <p class="form-text mb-0">They cannot sign in online yet. An administrator can give them a password later.</p>
+                </EditForm>
+            }
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span>Appointments</span>
+            <div class="d-flex gap-2">
+                <InputDate class="form-control form-control-sm" aria-label="Day" @bind-Value="_day" @bind-Value:after="LoadAsync" />
+                <button type="button" class="btn btn-sm btn-secondary" disabled="@_busy" @onclick="LoadAsync">Refresh</button>
+            </div>
+        </div>
+        @if (_rows is null)
+        {
+            <div class="card-body text-center"><div class="spinner-border text-primary" role="status"></div></div>
+        }
+        else if (_rows.Count == 0)
+        {
+            <div class="card-body text-muted">No appointments on this day.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table mb-0" id="day">
+                    <thead><tr><th>Time</th><th>Patient</th><th>Doctor</th><th>Status</th><th>Arrival</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var row in _rows)
+                        {
+                            <tr @key="row.AppointmentId">
+                                <td class="text-nowrap">@row.Start.LocalDateTime.ToString("hh:mm tt")</td>
+                                <td><strong>@row.PatientName</strong><div class="text-muted small">@row.PatientPhone</div></td>
+                                <td>@row.DoctorName</td>
+                                <td><StatusBadge Status="row.Status" /></td>
+                                <td class="text-nowrap">
+                                    @if (row.CheckedInAt is { } arrived)
+                                    {
+                                        <span class="badge badge-success">Arrived @arrived.LocalDateTime.ToString("hh:mm tt")</span>
+                                        @if (row.Status.BlocksSlot())
+                                        {
+                                            <button type="button" class="btn btn-sm btn-link" disabled="@_busy" @onclick="() => ChangeAsync(() => Desk.UndoCheckInAsync(row.AppointmentId))">Undo</button>
+                                        }
+                                    }
+                                    else if (row.Status.BlocksSlot() && row.Start.LocalDateTime.Date == DateTime.Today)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => ChangeAsync(() => Desk.CheckInAsync(row.AppointmentId))">Check in</button>
+                                    }
+                                </td>
+                                <td class="text-end"><a class="btn btn-sm btn-secondary" href="/appointments/@row.AppointmentId">Open</a></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private sealed class NewPatient
+    {
+        public string? Name { get; set; }
+        public string? Phone { get; set; }
+        public string? Email { get; set; }
+        public DateTime? DateOfBirth { get; set; }
+        public string? Gender { get; set; }
+    }
+
+    private DateTime _day = DateTime.Today;
+    private List<FrontDeskRowDto>? _rows;
+    private List<PatientSearchResultDto>? _found;
+    private NewPatient _new = new();
+    private string? _term, _error;
+    private bool _registering, _busy;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private Task LoadAsync() => RunAsync(ReadDayAsync);
+
+    private Task SearchAsync() => RunAsync(async () =>
+    {
+        if ((_term?.Trim().Length ?? 0) < 3)
+        {
+            _found = null;
+            _error = "Enter at least 3 characters of the name or phone number.";
+            return;
+        }
+
+        _found = await Desk.SearchPatientsAsync(_term!);
+    });
+
+    private Task ChangeAsync(Func<Task> change) => RunAsync(async () =>
+    {
+        await change();
+        await ReadDayAsync();
+    });
+
+    private Task RegisterAsync() => RunAsync(async () =>
+    {
+        var result = await Desk.RegisterPatientAsync(new WalkInPatientRequest(
+            _new.Name ?? "", _new.Phone ?? "", _new.Email, _new.DateOfBirth, _new.Gender));
+
+        if (result.IsSuccess) Navigation.NavigateTo($"/appointments/schedule/{result.Value}");
+        else _error = result.Error;
+    });
+
+    private async Task ReadDayAsync() => _rows = await Desk.GetDayAsync(DateOnly.FromDateTime(_day));
+
+    // One thing at a time: they all share a database connection.
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            _error = UserMessage.For(ex, Logger);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

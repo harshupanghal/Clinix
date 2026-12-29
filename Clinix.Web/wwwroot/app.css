@@ -1,4 +1,4 @@
-﻿:root {
+:root {
     /* Sidebar & Layout Dimensions */
     --clinix-sidebar-width: 260px;
     --clinix-sidebar-collapsed-width: 80px;
@@ -412,6 +412,13 @@ a, .btn-link {
     border: 1px solid rgba(27, 110, 194, 0.2);
 }
 
+.badge-secondary,
+.badge-dark {
+    color: #495057;
+    background-color: #e9ecef;
+    border: 1px solid rgba(73, 80, 87, 0.2);
+}
+
 .table {
     width: 100%;
     margin-bottom: var(--clx-spacing-md);
@@ -779,5 +786,48 @@ a, .btn-link {
 
     .btn, .card {
         box-shadow: none;
+    }
+}
+
+/* Visit records, pharmacy, front desk and audit log */
+.clinic-page {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 1.5rem;
+}
+
+.medicine-line .form-label {
+    width: 100%;
+    margin-bottom: 0.5rem;
+}
+
+.visit-facts dt {
+    color: var(--clx-text-muted, #5a6e7e);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.visit-facts dd {
+    margin: 0 0 1rem;
+    white-space: pre-line;
+}
+
+/* Only the record itself belongs on paper. */
+@media print {
+    .clinix-nav-container, #blazor-error-ui, #components-reconnect-modal {
+        display: none !important;
+    }
+
+    .main-content-area {
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+
+    .clinic-page {
+        padding: 0;
+    }
+
+    .visit-summary {
+        border: 0;
     }
 }

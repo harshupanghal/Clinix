@@ -49,6 +49,15 @@ public interface IProviderRepository
     Task UpdateAsync(Provider provider, CancellationToken ct = default);
     }
 
+public interface ITimeOffRepository
+    {
+    /// <summary>Time off that has not ended before <paramref name="day"/>, soonest first.</summary>
+    Task<List<ProviderTimeOff>> GetFromAsync(long providerId, DateOnly day, CancellationToken ct = default);
+    Task<ProviderTimeOff?> GetByIdAsync(long id, CancellationToken ct = default);
+    void Add(ProviderTimeOff timeOff);
+    void Remove(ProviderTimeOff timeOff);
+    }
+
 public interface IDoctorScheduleRepository
     {
     Task<List<DoctorSchedule>> GetByDoctorAsync(long doctorId, CancellationToken ct = default);
