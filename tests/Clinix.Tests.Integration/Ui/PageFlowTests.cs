@@ -44,14 +44,12 @@ public sealed class PageFlowTests : IDisposable
         var browser = SignedIn(patient.UserId, "Patient");
         var page = browser.Render<Schedule>();
 
-        // Finding and typing in one step: the page redraws itself while it loads.
-        await page.InvokeAsync(() => page.Find("input.search-input").Input(doctor.Phone));
-        page.WaitForElement(".suggestion-item", TimeSpan.FromSeconds(10));
-        await page.InvokeAsync(() => page.Find(".suggestion-item").Click());
-        await page.Find("input[type=date]").ChangeAsync(new ChangeEventArgs { Value = ClinicBuilder.At(0).ToString("yyyy-MM-dd") });
-        await page.Find(".load-slots-container button").ClickAsync(new());
-        await page.WaitForElement(".slot-button", TimeSpan.FromSeconds(10)).ClickAsync(new());
-        await page.Find("form").SubmitAsync();
+        await TypeAsync(page, "input.search-input", doctor.Phone);
+        await ClickAsync(page, ".suggestion-item");
+        await ChangeAsync(page, "input[type=date]", ClinicBuilder.At(0).ToString("yyyy-MM-dd"));
+        await ClickAsync(page, ".load-slots-container button");
+        await ClickAsync(page, ".slot-button");
+        await SubmitAsync(page);
 
         page.WaitForAssertion(() => Address(browser).Should().MatchRegex(@"/appointments/\d+$"), TimeSpan.FromSeconds(10));
         }
@@ -66,8 +64,8 @@ public sealed class PageFlowTests : IDisposable
 
         var page = SignedIn(patient.UserId, "Patient").Render<Appointments>(p => p.Add(a => a.Id, booked.Id));
         page.WaitForElement(".info-grid", TimeSpan.FromSeconds(10));
-        await Button(page, "Cancel Appointment").ClickAsync(new());
-        await Button(page, "Confirm Cancellation").ClickAsync(new());
+        await ClickButtonAsync(page, "Cancel Appointment");
+        await ClickButtonAsync(page, "Confirm Cancellation");
 
         page.WaitForAssertion(
             () => page.Find(".status-badge").TextContent.Should().Be("Cancelled"), TimeSpan.FromSeconds(10));
@@ -100,16 +98,16 @@ public sealed class PageFlowTests : IDisposable
         var schedule = SignedIn(doctor.UserId, "Doctor").Render<ProviderSchedule>();
         schedule.WaitForElements("input[type=date]", 2, TimeSpan.FromSeconds(10));
         var day = ClinicBuilder.At(0).ToString("yyyy-MM-dd");
-        await schedule.FindAll("input[type=date]")[1].ChangeAsync(new ChangeEventArgs { Value = day });
-        await schedule.FindAll("input[type=date]")[0].ChangeAsync(new ChangeEventArgs { Value = day });
-        await schedule.Find("form").SubmitAsync();
-        await schedule.WaitForElement("button[title=Approve]", TimeSpan.FromSeconds(10)).ClickAsync(new());
+        await ChangeAsync(schedule, "input[type=date]", day, index: 1);
+        await ChangeAsync(schedule, "input[type=date]", day, index: 0);
+        await SubmitAsync(schedule);
+        await ClickAsync(schedule, "button[title=Approve]");
         schedule.WaitForAssertion(() => schedule.Markup.Should().Contain("Appointment approved."), TimeSpan.FromSeconds(10));
 
         var page = SignedIn(doctor.UserId, "Doctor").Render<Appointments>(p => p.Add(a => a.Id, booked.Id));
         page.WaitForElement(".info-grid", TimeSpan.FromSeconds(10));
         page.Find(".status-badge").TextContent.Should().Be("Confirmed");
-        await Button(page, "Mark Complete").ClickAsync(new());
+        await ClickButtonAsync(page, "Mark Complete");
 
         page.WaitForAssertion(
             () => page.Find(".followup-table").TextContent.Should().Contain("Automatic follow-up"), TimeSpan.FromSeconds(10));
@@ -122,14 +120,14 @@ public sealed class PageFlowTests : IDisposable
         var phone = ClinicBuilder.NextPhone();
         var page = SignedIn(await AdminIdAsync(), "Admin").Render<CreateStaff>();
 
-        await page.Find("input[placeholder='Enter full name']").ChangeAsync(new ChangeEventArgs { Value = "Dr New Arrival" });
-        await page.Find("input[type=email]").ChangeAsync(new ChangeEventArgs { Value = $"{phone}@example.com" });
-        await page.Find("input[placeholder='Enter phone number']").ChangeAsync(new ChangeEventArgs { Value = phone });
-        await page.Find("input[type=password]").ChangeAsync(new ChangeEventArgs { Value = ClinixDatabaseFixture.Password });
-        await page.Find("select").ChangeAsync(new ChangeEventArgs { Value = "Doctor" });
-        await page.Find("input[placeholder^='e.g., Cardiology']").ChangeAsync(new ChangeEventArgs { Value = "Neurology" });
-        await page.Find("input[placeholder='Enter license number']").ChangeAsync(new ChangeEventArgs { Value = $"L{phone}" });
-        await page.Find("form").SubmitAsync();
+        await ChangeAsync(page, "input[placeholder='Enter full name']", "Dr New Arrival");
+        await ChangeAsync(page, "input[type=email]", $"{phone}@example.com");
+        await ChangeAsync(page, "input[placeholder='Enter phone number']", phone);
+        await ChangeAsync(page, "input[type=password]", ClinixDatabaseFixture.Password);
+        await ChangeAsync(page, "select", "Doctor");
+        await ChangeAsync(page, "input[placeholder^='e.g., Cardiology']", "Neurology");
+        await ChangeAsync(page, "input[placeholder='Enter license number']", $"L{phone}");
+        await SubmitAsync(page);
 
         page.WaitForAssertion(
             () => page.Find("input[placeholder='Enter full name']").GetAttribute("value").Should().BeNullOrEmpty("the form clears after success"),
@@ -148,11 +146,10 @@ public sealed class PageFlowTests : IDisposable
         var patient = await _clinic.PatientAsync();
         var page = SignedIn(await AdminIdAsync(), "Admin").Render<UserManagement>();
 
-        page.WaitForElement("input[placeholder^='Search by name']", TimeSpan.FromSeconds(10))
-            .Input(patient.Phone);
+        await TypeAsync(page, "input[placeholder^='Search by name']", patient.Phone);
         page.WaitForAssertion(() => page.FindAll(".user-card").Should().ContainSingle(), TimeSpan.FromSeconds(10));
-        await page.Find(".user-card .btn-outline-danger").ClickAsync(new());
-        await page.Find(".modal .btn-danger").ClickAsync(new());
+        await ClickAsync(page, ".user-card .btn-outline-danger");
+        await ClickAsync(page, ".modal .btn-danger");
 
         page.WaitForAssertion(() => page.Find(".user-card").TextContent.Should().Contain("Deactivated"), TimeSpan.FromSeconds(10));
         }
@@ -172,9 +169,9 @@ public sealed class PageFlowTests : IDisposable
             }
 
         var page = SignedIn(await AdminIdAsync(), "Staff", "Chemist").Render<StockInOut>(p => p.Add(s => s.ItemId, itemId));
-        page.WaitForElement("select", TimeSpan.FromSeconds(10)).Change("OUT");
-        page.Find("input[type=number]").Change("5");
-        await page.Find("form").SubmitAsync();
+        await ChangeAsync(page, "select", "OUT");
+        await ChangeAsync(page, "input[type=number]", "5");
+        await SubmitAsync(page);
 
         page.WaitForElement(".alert-danger", TimeSpan.FromSeconds(10));
         using var check = _fixture.CreateScope();
@@ -198,10 +195,10 @@ public sealed class PageFlowTests : IDisposable
 
         async Task FillAsync(string current)
             {
-            await page.Find("#current").ChangeAsync(new ChangeEventArgs { Value = current });
-            await page.Find("#new").ChangeAsync(new ChangeEventArgs { Value = "Brand-New-2!" });
-            await page.Find("#confirm").ChangeAsync(new ChangeEventArgs { Value = "Brand-New-2!" });
-            await page.Find("form").SubmitAsync();
+            await ChangeAsync(page, "#current", current);
+            await ChangeAsync(page, "#new", "Brand-New-2!");
+            await ChangeAsync(page, "#confirm", "Brand-New-2!");
+            await SubmitAsync(page);
             }
         }
 
@@ -212,8 +209,8 @@ public sealed class PageFlowTests : IDisposable
         var patient = await _clinic.PatientAsync();
         var page = SignedIn(patient.UserId, "Patient").Render<EditPatientProfile>();
 
-        await page.WaitForElement("#allergies, [id*=llerg]", TimeSpan.FromSeconds(10)).ChangeAsync(new ChangeEventArgs { Value = "Penicillin" });
-        await page.Find("form").SubmitAsync();
+        await ChangeAsync(page, "#allergies, [id*=llerg]", "Penicillin");
+        await SubmitAsync(page);
 
         page.WaitForAssertion(() =>
         {
@@ -254,8 +251,32 @@ public sealed class PageFlowTests : IDisposable
             .Users.Where(u => u.Role == "Admin").Select(u => u.Id).FirstAsync();
         }
 
-    private static AngleSharp.Dom.IElement Button<T>(IRenderedComponent<T> page, string text) where T : IComponent
-        => page.FindAll("button").First(b => b.TextContent.Contains(text));
+    // A page redraws itself while it loads, and an element found just before a
+    // redraw no longer has its event handler. So each step waits for the element,
+    // then finds it again and fires the event as one unit on the page's own thread.
+
+    private static Task ChangeAsync<T>(IRenderedComponent<T> page, string selector, string value, int index = 0) where T : IComponent
+        => FireAsync(page, () => page.FindAll(selector).ElementAtOrDefault(index), e => e.ChangeAsync(new ChangeEventArgs { Value = value }), selector);
+
+    private static Task TypeAsync<T>(IRenderedComponent<T> page, string selector, string value) where T : IComponent
+        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(), e => e.InputAsync(new ChangeEventArgs { Value = value }), selector);
+
+    private static Task ClickAsync<T>(IRenderedComponent<T> page, string selector) where T : IComponent
+        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(), e => e.ClickAsync(new()), selector);
+
+    private static Task ClickButtonAsync<T>(IRenderedComponent<T> page, string text) where T : IComponent
+        => FireAsync(page, () => page.FindAll("button").FirstOrDefault(b => b.TextContent.Contains(text)), e => e.ClickAsync(new()), $"button '{text}'");
+
+    private static Task SubmitAsync<T>(IRenderedComponent<T> page, string selector = "form") where T : IComponent
+        => FireAsync(page, () => page.FindAll(selector).FirstOrDefault(), e => e.SubmitAsync(), selector);
+
+    private static async Task FireAsync<T>(
+        IRenderedComponent<T> page, Func<AngleSharp.Dom.IElement?> find,
+        Func<AngleSharp.Dom.IElement, Task> fire, string what) where T : IComponent
+        {
+        page.WaitForAssertion(() => find().Should().NotBeNull($"the page should show {what}"), TimeSpan.FromSeconds(10));
+        await page.InvokeAsync(() => fire(find()!));
+        }
 
     private static string Address(BunitContext browser)
         => browser.Services.GetRequiredService<NavigationManager>().Uri;
