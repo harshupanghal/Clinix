@@ -1,0 +1,13 @@
+**/bin
+**/obj
+**/TestResults
+**/.vs
+.git
+.github
+.vscode
+.env*
+tests
+docs
+deploy
+*.md
+docker-compose*.yml

@@ -7,64 +7,111 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   DOTNET_NOLOGO: true
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
   build-and-test:
     name: Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      sql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Exists only inside this job's network, for as long as the job runs.
+          MSSQL_SA_PASSWORD: Ci-Only-Password-1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P Ci-Only-Password-1 -Q 'SELECT 1'"
+          --health-interval 10s --health-timeout 5s --health-retries 12
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '9.0.x'
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props') }}
-          restore-keys: ${{ runner.os }}-nuget-
+          global-json-file: global.json
 
       - name: Restore
         run: dotnet restore Clx.sln
 
+      # Release turns warnings, including known-vulnerable packages, into errors.
       - name: Build
         run: dotnet build Clx.sln --configuration Release --no-restore
 
       - name: Test
+        env:
+          CLINIX_TEST_SQL: Server=localhost,1433;User Id=sa;Password=Ci-Only-Password-1;TrustServerCertificate=True
+          # Without a database the integration tests would skip. In CI that is a failure.
+          CLINIX_TEST_REQUIRE_SQL: "true"
         run: >
           dotnet test Clx.sln
           --configuration Release
           --no-build
-          --verbosity normal
-          --logger "trx;LogFileName=test-results.trx"
+          --logger "trx;LogFilePrefix=test-results"
           --collect:"XPlat Code Coverage"
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: '**/TestResults/**'
           if-no-files-found: ignore
+
+  image:
+    name: Docker Deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+      # Starts the stack the way a server would, with throwaway settings.
+      - name: Build and start the deployment
+        run: |
+          cp .env.example .env
+          {
+            echo "DB_SA_PASSWORD=Ci-Only-Password-1"
+            echo "APP_DB_PASSWORD=Ci-Only-Password-2"
+            echo "ADMIN_EMAIL=admin@example.com"
+            echo "ADMIN_PHONE=9000000001"
+            echo "ADMIN_PASSWORD=Ci-Only-Password-3"
+          } >> .env
+          docker compose up -d --build --wait --wait-timeout 240 proxy
+
+      - name: Check that it serves pages and the Blazor script
+        run: |
+          docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt root.crt
+          for path in /health/ready /login /_framework/blazor.web.js; do
+            curl --fail --silent --show-error --cacert root.crt --output /dev/null "https://localhost$path"
+            echo "ok $path"
+          done
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
 
   secret-scan:
     name: Secret Scan
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
